@@ -1,5 +1,11 @@
 import platform as _platform
 import subprocess as _subprocess
+import os as _os
+import sys as _sys
+
+_voice_cache = _os.path.join(_sys.prefix, "hf")
+if _os.path.isdir(_voice_cache):
+    _os.environ.setdefault("HF_HOME", _voice_cache)
 
 # ── Nuclear: force CREATE_NO_WINDOW on EVERY subprocess call on Windows ───────
 # This patches Popen itself, so no per-file flag is needed anywhere.

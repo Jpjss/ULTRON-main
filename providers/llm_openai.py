@@ -376,6 +376,14 @@ def resolve_config(cfg: dict) -> dict:
     return resolved
 
 
+def _gemini_reasoning(body: dict) -> None:
+    # Flash Lite rejects "none". Clear any effort inherited from a retry.
+    body.pop("reasoning_effort", None)
+    model = body["model"]
+    if "flash" in model and "lite" not in model:
+        body["reasoning_effort"] = "low"
+
+
 class OpenAICompatLLM:
     """Speaks to anything that serves /v1/chat/completions."""
 
@@ -386,6 +394,8 @@ class OpenAICompatLLM:
         self._httpx = httpx
         self.base = _normalise(cfg.get("base_url") or "")
         self.model = (cfg.get("model") or "").strip()
+        if urlsplit(self.base).hostname == "generativelanguage.googleapis.com":
+            self.model = self.model.removeprefix("models/")
         self.key = (cfg.get("api_key") or "").strip()
         self.timeout = float(cfg.get("timeout") or 60.0)
 
@@ -448,12 +458,8 @@ class OpenAICompatLLM:
             body["tool_choice"] = "auto"
         if temperature is not None:
             body["temperature"] = temperature
-        if "generativelanguage.googleapis.com" in self.base and "flash" in self.model:
-            # Gemini 3 Flash models think before every answer unless told not
-            # to, which is most of their wait in a spoken turn. Measured
-            # 2026-11-04: 3.5-flash first word ~2.4 s -> ~1.6 s at "low";
-            # the Lite models answer as well with no thinking at all.
-            body["reasoning_effort"] = "none" if "lite" in self.model else "low"
+        if "generativelanguage.googleapis.com" in self.base:
+            _gemini_reasoning(body)
         if "minimax" in self.base:
             # MiniMax's M2 models put their thinking inline as <think>…</think>
             # unless asked not to. The pipeline filters that out of speech, but
@@ -584,8 +590,8 @@ class OpenAICompatLLM:
         last = ""
         for model in models:
             req = dict(body, model=model)
-            if gemini and "flash" in model:
-                req["reasoning_effort"] = "none" if "lite" in model else "low"
+            if gemini:
+                _gemini_reasoning(req)
             async with cl.stream("POST", f"{self.base}/chat/completions",
                                  headers=self._headers(), json=req) as r:
                 if r.status_code < 400:
