@@ -316,6 +316,8 @@ class _ToolCallBuffer:
             slot = self._slots.setdefault(idx, {"id": "", "name": "", "args": ""})
             if d.get("id"):
                 slot["id"] = d["id"]
+            if d.get("extra_content"):
+                slot.setdefault("extra_content", {}).update(d["extra_content"])
             fn = d.get("function") or {}
             if fn.get("name"):
                 slot["name"] += fn["name"]
@@ -345,7 +347,8 @@ class _ToolCallBuffer:
             if not isinstance(args, dict):
                 args = {"value": args}
             calls.append(FunctionCall(id=slot["id"] or f"call_{idx}",
-                                      name=slot["name"], args=args))
+                                      name=slot["name"], args=args,
+                                      extra_content=slot.get("extra_content", {})))
         self._slots.clear()
         return calls
 
@@ -523,8 +526,8 @@ class OpenAICompatLLM:
                     try:
                         async with asyncio.timeout(min(self.timeout, _GEMINI_FIRST_EVENT_TIMEOUT)):
                             first = await anext(events, None)
-                    except (TimeoutError, self._httpx.TimeoutException):
-                        print("[Gemini text] Stream stalled before the first reply; retrying without streaming.")
+                    except (TimeoutError, self._httpx.TimeoutException, self._httpx.ReadError):
+                        print("[Gemini text] Stream interrupted before the first reply; retrying without streaming.")
                     else:
                         if first is not None:
                             yield first
@@ -532,8 +535,16 @@ class OpenAICompatLLM:
                                 yield event
                         return
 
-            r = await cl.post(f"{self.base}/chat/completions",
-                              headers=self._headers(), json=dict(body, stream=False))
+            # Retry only the model request, never a tool already handed to the caller.
+            for attempt in range(2):
+                try:
+                    r = await cl.post(f"{self.base}/chat/completions",
+                                      headers=self._headers(), json=dict(body, stream=False))
+                    break
+                except self._httpx.ReadError:
+                    if attempt or urlsplit(self.base).hostname != "generativelanguage.googleapis.com":
+                        raise
+                    await asyncio.sleep(0.5)
             if r.status_code >= 400:
                 raise RuntimeError(f"{r.status_code} {_terse(r.text)}")
             msg = ((r.json().get("choices") or [{}])[0].get("message") or {})

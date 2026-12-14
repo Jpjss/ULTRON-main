@@ -1047,7 +1047,7 @@ class UltronLive:
                 return
             memory = load_memory()
             lang_e = memory.get("identity", {}).get("language", {})
-            lang   = (lang_e.get("value", "") if isinstance(lang_e, dict) else str(lang_e)).strip() or "English"
+            lang   = (lang_e.get("value", "") if isinstance(lang_e, dict) else str(lang_e)).strip() or "Brazilian Portuguese"
             for alert in alerts:
                 if not self.session:
                     return
@@ -2437,7 +2437,7 @@ class UltronLive:
             news_future = (prefetched_news[1] if prefetched_news and prefetched_news[0] == topic
                            else loop.run_in_executor(None, _fetch_news_sync, topic))
         recap_future = loop.run_in_executor(None, pop_last_session)
-        lang_clause = " Deliver the entire briefing in English."
+        lang_clause = " Deliver the entire briefing in Brazilian Portuguese."
         followup = []
         spoken = []
         panel = None
@@ -2453,12 +2453,12 @@ class UltronLive:
                 titles, news = [], ""
             if not news or news.startswith(("No news found", "Search failed", "Please provide")):
                 self.ui.write_log("SYS: No headlines available for the briefing.")
-                return "I couldn't fetch the headlines right now."
+                return "Não consegui buscar as notícias agora."
             title = f"NEWS — {DEFAULT_BRIEF_TOPIC}" if topic == DEFAULT_BRIEF_TOPIC else "NEWS"
             panel = (title, outcome.unwrap(news))
             if direct and titles:
                 headlines = " ".join(f"{line.rstrip('.!?')}." for line in titles[:2])
-                return f"Here are the latest headlines. {headlines} The full list will appear on screen."
+                return f"Estas são as manchetes. {headlines} A lista completa vai aparecer na tela."
             followup.append(
                 "Read the top headline in one sentence, then say the full list will appear on screen.\n"
                 + outcome.untrusted("web", news)
@@ -2466,10 +2466,10 @@ class UltronLive:
             return ""
 
         async def prepared_briefing():
-            period = "morning" if now.hour < 12 else "afternoon" if now.hour < 18 else "evening"
-            greeting = f"Good {period}, sir."
+            period = "Bom dia" if now.hour < 12 else "Boa tarde" if now.hour < 18 else "Boa noite"
+            greeting = f"{period}, senhor."
             if topic:
-                greeting += " I'll fetch the latest news for you."
+                greeting += " Vou buscar as últimas notícias."
             spoken.append(greeting)
             yield greeting
             if news_line := await collect_news():
@@ -2477,12 +2477,12 @@ class UltronLive:
                 yield news_line
             recap = await recap_future
             if recap and recap.get("summary"):
-                if str(recap.get("language", "")).lower().strip() in ("english", "en"):
-                    recap_line = f"A quick recap from last time. {recap['summary']}"
+                if str(recap.get("language", "")).lower().strip() in ("portuguese", "português", "pt", "pt-br"):
+                    recap_line = f"Um resumo da última conversa. {recap['summary']}"
                     spoken.append(recap_line)
                     yield recap_line
                 else:
-                    followup.append(f"Briefly recap the previous session in English: {recap['summary']}")
+                    followup.append(f"Briefly recap the previous session in Brazilian Portuguese: {recap['summary']}")
 
         try:
             if direct:
@@ -2527,7 +2527,7 @@ class UltronLive:
         memory = load_memory()
         lang_entry = memory.get("identity", {}).get("language", {})
         lang = (lang_entry.get("value", "") if isinstance(lang_entry, dict) else str(lang_entry)).strip()
-        lang = lang or "English"
+        lang = lang or "Brazilian Portuguese"
 
         convo = "\n".join(log[-40:])   # cap at last 40 turns to stay within token budget
         prompt = (
@@ -2583,7 +2583,7 @@ class UltronLive:
                         alerts = await asyncio.to_thread(monitor_check_all)
                         memory = load_memory()
                         lang_e = memory.get("identity", {}).get("language", {})
-                        lang   = (lang_e.get("value", "") if isinstance(lang_e, dict) else str(lang_e)).strip() or "English"
+                        lang   = (lang_e.get("value", "") if isinstance(lang_e, dict) else str(lang_e)).strip() or "Brazilian Portuguese"
                         for alert in alerts:
                             msg = (
                                 f"{alert}\n\n"

@@ -875,7 +875,33 @@ def _hwnds_for(pid: int) -> list[int]:
         return []
 
 
-def focus(match: "Match") -> bool:
+def focus_existing(target: str) -> str:
+    """Focus an existing application only, without launching another instance."""
+    target = target.strip()
+    if not target:
+        return "Qual aplicativo devo trazer para a frente?"
+    if target.casefold() in ("vscode", "vs code", "visual studio code"):
+        target = "Visual Studio Code"
+    candidates = running(target, include_self=True)
+    if _OS == "Windows":
+        import win32gui
+
+        executable = "code" if target == "Visual Studio Code" else launcher_name(target)
+        exact = [m for m in candidates if m.titles and
+                 os.path.splitext(m.name)[0].casefold() == executable.casefold()]
+        for match in exact or candidates:
+            for hwnd in _hwnds_for(match.pid):
+                title = win32gui.GetWindowText(hwnd)
+                if title and (exact or target.casefold() in title.casefold()):
+                    if focus(match, window=hwnd):
+                        return f"Janela em primeiro plano: {target}."
+                    return f"Encontrei {target}, mas o Windows não confirmou o foco."
+    elif candidates and focus(candidates[0]):
+        return f"Janela em primeiro plano: {target}."
+    return f"Não encontrei uma janela aberta de {target}."
+
+
+def focus(match: "Match", *, window=None) -> bool:
     """Bring an already-running application to the front. -> did it work.
 
     WHY OPENING SOMETHING THAT IS ALREADY OPEN IS NOT A NO-OP
@@ -895,6 +921,8 @@ def focus(match: "Match") -> bool:
     """
     if _OS == "Windows":
         hwnds = _hwnds_for(match.pid)
+        if window is not None:
+            hwnds = [window] if window in hwnds else []
         if not hwnds:
             return False
         try:
@@ -904,6 +932,7 @@ def focus(match: "Match") -> bool:
             user32 = ctypes.WinDLL("user32", use_last_error=True)
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
             SW_RESTORE = 9
+            user32.GetForegroundWindow.restype = wintypes.HWND
 
             # WINDOWS REFUSES TO LET A BACKGROUND PROCESS STEAL FOCUS.
             #
@@ -942,8 +971,11 @@ def focus(match: "Match") -> bool:
                     user32.AttachThreadInput(ours, their, False)
 
             for hwnd in hwnds:
-                if _raise(hwnd):
-                    return True
+                _raise(hwnd)
+                for _ in range(5):
+                    if user32.GetForegroundWindow() == hwnd and not user32.IsIconic(hwnd):
+                        return True
+                    time.sleep(0.04)
             return False
         except Exception as exc:
             print(f"[appidentity] focus failed: {exc}")

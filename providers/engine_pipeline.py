@@ -103,6 +103,14 @@ _VAD_ABSOLUTE_MIN = 0.006  # ...and never below this, so a silent room's own
 _MAX_TOOL_ROUNDS = 4
 
 
+def _wire_call(call: FunctionCall) -> dict:
+    item = {"id": call.id, "type": "function",
+            "function": {"name": call.name, "arguments": json.dumps(call.args)}}
+    if call.extra_content:
+        item["extra_content"] = call.extra_content
+    return item
+
+
 class PipelineEngine:
     """STT -> LLM -> TTS, wearing the Live session's interface."""
 
@@ -156,7 +164,7 @@ class PipelineEngine:
         self._rounds = 0
         # Something arrived while a generation was running and still needs an
         # answer once that one is finished.
-        self._followup = False
+        self._queued_inputs: list[dict] = []
         self._mic: list[bytes] = []
         self._mic_bytes = 0
         # Turn detection state. `auto_turn` is off unless something switches it
@@ -334,9 +342,7 @@ class PipelineEngine:
         # the MICROPHONE heard and nothing else, so injected text never appears
         # there. The engine matches it — the transcript is emitted where speech
         # is actually recognised, in `flush_microphone`.
-        self._history.append({"role": "user", "content": content})
-        self._done_calls.clear()
-        self._rounds = 0
+        self._queued_inputs.append({"role": "user", "content": content})
         self._queue_generation()
 
     async def send_tool_response(self, *, function_responses) -> None:
@@ -433,10 +439,9 @@ class PipelineEngine:
         Nothing that arrives this way is urgent enough to destroy an answer the
         user is waiting for. It waits its turn.
         """
-        if self._gen and not self._gen.done():
-            self._followup = True
+        if self._awaiting or (self._gen and not self._gen.done() and not self._gen.cancelling()):
             return
-        self._gen = asyncio.create_task(self._generate())
+        self._gen = asyncio.create_task(self._generate(new_turn=True))
 
     def _start_generation(self) -> None:
         """Generate now, replacing anything running. Only used where the
@@ -445,7 +450,44 @@ class PipelineEngine:
             self._gen.cancel()
         self._gen = asyncio.create_task(self._generate())
 
-    async def _generate(self) -> None:
+    def _begin_inputs(self) -> None:
+        self._history.extend(self._queued_inputs)
+        self._queued_inputs.clear()
+        self._done_calls.clear()
+        self._rounds = 0
+
+    async def _answer_local_app_request(self) -> bool:
+        content = self._history[-1]["content"]
+        if not isinstance(content, str):
+            return False
+        from memory.config_manager import get_plugin_enabled
+        tools = self.tool_names()
+        if "memoria_apps" in tools and get_plugin_enabled("memoria_apps") and re.fullmatch(
+            r"(?:ultron[, ]+)?(?:(?:liste|listar|mostre|mostrar)(?: para mim| pra mim)? |quais )?"
+            r"(?:os )?(?:apps|aplicativos|programas) (?:estão |estao )?abertos"
+            r"(?: (?:na minha máquina|na minha maquina|no meu pc|no computador))?[.?! ]*",
+            content.strip(), re.IGNORECASE,
+        ):
+            from plugins.memoria_apps import run
+            answer = await asyncio.to_thread(run, {})
+        elif "focar_janela" in tools and get_plugin_enabled("focar_janela"):
+            from plugins.focar_janela import requested_app, run
+            app = requested_app(content)
+            if not app:
+                return False
+            answer = await asyncio.to_thread(run, {"app": app})
+        else:
+            return False
+        self._history.pop()  # Keep this local exchange out of future cloud requests.
+        await self._emit(Msg.said(answer))
+        await self._speak(answer)
+        await self._emit(Msg.turn_end())
+        return True
+
+    async def _generate(self, new_turn=False) -> None:
+        single_input = new_turn and len(self._queued_inputs) == 1
+        if new_turn:
+            self._begin_inputs()
         said: list[str] = []
         calls: list[FunctionCall] = []
         t0 = time.monotonic()
@@ -453,6 +495,24 @@ class PipelineEngine:
         thinking = _ReasoningFilter()
         pending = ""            # visible text not yet a whole sentence
         try:
+            if single_input and await self._answer_local_app_request():
+                return
+            # Report a single WhatsApp result verbatim, even when Gemini is offline.
+            if not new_turn and len(self._history) >= 2:
+                request, result = self._history[-2:]
+                if (result.get("role") == "tool" and result.get("name") == "send_message"
+                        and len(request.get("tool_calls", [])) == 1
+                        and "platform=WhatsApp" in result["content"]):
+                    from actions.send_message import whatsapp_summary
+                    answer = whatsapp_summary(result["content"])
+                    self._history.append({"role": "assistant", "content": answer})
+                    await self._emit(Msg.said(answer))
+                    await self._speak(answer)
+                    await self._emit(Msg.turn_end())
+                    return
+            last = self._history[-1] if self._history else {}
+            wait_for_send = last.get("role") == "user" and re.search(
+                r"\b(?:whats(?:app)?|zap|mensagem|tente novamente|tente de novo)\b", str(last.get("content", "")), re.I)
             async for ev in self._llm.chat(self._messages(), self._tools):
                 if ev.get("text"):
                     visible = thinking.feed(ev["text"])
@@ -468,7 +528,7 @@ class PipelineEngine:
                     # log. Sentences join back together correctly, and they are
                     # also the unit the voice synthesises, so speech now starts
                     # at the first full stop instead of at the end of the reply.
-                    ready, pending = _take_sentences(pending)
+                    ready, pending = ([], pending) if wait_for_send else _take_sentences(pending)
                     for sentence in ready:
                         said.append(sentence)
                         await self._emit(Msg.said(sentence))
@@ -477,6 +537,8 @@ class PipelineEngine:
                     calls.extend(ev["tool_calls"])
 
             pending += thinking.flush()
+            if wait_for_send and any(c.name == "send_message" for c in calls):
+                pending = ""
             if pending.strip():
                 said.append(pending.strip())
                 if first_word is None:
@@ -508,16 +570,20 @@ class PipelineEngine:
                     else:
                         fresh.append(c)
 
+                # Preserve the original parallel call order and Gemini signatures.
+                if self._rounds <= _MAX_TOOL_ROUNDS:
+                    self._history.append({
+                        "role": "assistant", "content": text or None,
+                        "tool_calls": [_wire_call(c) for c in calls],
+                    })
+                else:
+                    repeats = []
+
                 if repeats:
                     names = ", ".join(sorted({c.name for c in repeats}))
                     self._log(f"SYS: {names} was already done this turn - "
                               f"reusing the result instead of running it again.")
                     for c in repeats:
-                        self._history.append({
-                            "role": "assistant", "content": None,
-                            "tool_calls": [{"id": c.id, "type": "function",
-                                            "function": {"name": c.name,
-                                                         "arguments": json.dumps(c.args)}}]})
                         self._history.append({
                             "role": "tool", "tool_call_id": c.id, "name": c.name,
                             "content": self._done_calls[_signature(c)]})
@@ -545,13 +611,6 @@ class PipelineEngine:
                 for c in calls:
                     self._done_calls.setdefault(_signature(c), "")
 
-                entry: dict[str, Any] = {"role": "assistant", "content": text or None,
-                                         "tool_calls": [
-                                             {"id": c.id, "type": "function",
-                                              "function": {"name": c.name,
-                                                           "arguments": json.dumps(c.args)}}
-                                             for c in calls]}
-                self._history.append(entry)
                 self._awaiting = {c.id: c.name for c in calls}
                 self._pending_sigs = {c.id: _signature(c) for c in calls}
                 # Say the acknowledgement before running the tool.
@@ -581,11 +640,6 @@ class PipelineEngine:
             self._log(f"SYS: replied in {time.monotonic() - t0:.1f}s")
             self._print_timing()
             await self._emit(Msg.turn_end())
-            if self._followup:
-                # Something was injected while this answer was being produced.
-                self._followup = False
-                self._gen = asyncio.create_task(self._generate())
-
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -595,6 +649,11 @@ class PipelineEngine:
             self._report("the language model", self._llm, e)
             await self._emit(Msg.said(_failure_line("the language model", e)))
             await self._emit(Msg.turn_end())
+
+        finally:
+            if (self._queued_inputs and not self._closed and not self._awaiting
+                    and self._gen is asyncio.current_task() and not self._gen.cancelling()):
+                self._gen = asyncio.create_task(self._generate(new_turn=True))
 
     async def _speak(self, text: str) -> None:
         if self._tts is None:

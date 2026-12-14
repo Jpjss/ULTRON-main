@@ -1,15 +1,13 @@
-import re
-from urllib.parse import urlencode
-
-from plugins._servicos import abrir
+from plugins._whatsapp_core import operate
 
 PLUGIN = {
     "name": "whatsapp_web",
-    "description": "Abra WhatsApp Web ou prepare mensagem pelo número internacional, sem enviar.",
+    "description": "Use a aba já aberta do WhatsApp Web no Chrome para focar, buscar contato pelo nome salvo ou preparar rascunho. Para enviar use send_message.",
     "parameters": {
         "type": "OBJECT",
         "properties": {
-            "numero": {"type": "STRING", "description": "Número com DDI e DDD"},
+            "contato": {"type": "STRING", "description": "Nome exato como salvo na agenda"},
+            "numero": {"type": "STRING", "description": "Número se o contato não tiver nome"},
             "mensagem": {"type": "STRING", "description": "Texto para revisão"},
         },
     },
@@ -17,12 +15,8 @@ PLUGIN = {
 
 
 def run(parameters, player=None, session_memory=None):
-    numero = parameters.get("numero") or ""
-    texto = parameters.get("mensagem") or ""
-    if not numero and not texto:
-        return abrir("https://web.whatsapp.com/", "Solicitei a abertura do WhatsApp Web.")
-    telefone = re.sub(r"[ ()+.-]", "", numero)
-    if not re.fullmatch(r"[1-9][0-9]{6,14}", telefone):
-        return "Qual é o número com DDI e DDD?"
-    dados = urlencode({"phone": telefone, "text": texto})
-    return abrir("https://web.whatsapp.com/send?" + dados, "Confira a conversa e confirme o envio no WhatsApp.")
+    receiver = (parameters.get("contato") or parameters.get("numero") or "").strip()
+    message = (parameters.get("mensagem") or "").strip()
+    if message and not receiver:
+        return "Qual o nome do contato salvo?"
+    return operate(receiver, message)

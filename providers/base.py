@@ -163,6 +163,7 @@ class FunctionCall:
     id: str = ""
     name: str = ""
     args: dict = field(default_factory=dict)
+    extra_content: dict = field(default_factory=dict)
 
 
 @dataclass

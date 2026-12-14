@@ -1,6 +1,6 @@
 {
   "enabled": true,
-  "kokoro_voice": "am_michael",
+  "kokoro_voice": "pm_alex",
   "speed": 0.9,
   "pitch": {
     "semitones": -5.0,

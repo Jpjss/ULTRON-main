@@ -44,6 +44,7 @@ yt-dlp
 # ── Automation / input control ────────────────────────────────────────────────
 pyautogui
 pyperclip
+regex  # Unicode emoji clusters in WhatsApp contact names
 
 # ── Vision & media ────────────────────────────────────────────────────────────
 pillow>=10,<13

@@ -41,7 +41,7 @@ if errorlevel 1 (
 
 echo [4/5] Preparando modelos Whisper, Kokoro e Hey Jarvis...
 "%PY%" -c "from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-base', max_workers=1, allow_patterns=['config.json','model.bin','tokenizer.json','vocabulary*'])" || goto erro
-"%PY%" -c "from huggingface_hub import hf_hub_download; from core.ultron_voice import load_config; voice=load_config()['kokoro_voice']; [hf_hub_download('hexgrad/Kokoro-82M', f) for f in ('config.json','kokoro-v1_0.pth','voices/'+voice+'.pt')]" || goto erro
+"%PY%" -c "from huggingface_hub import hf_hub_download; from core.ultron_voice import load_config; voice=load_config()['kokoro_voice']; [hf_hub_download('hexgrad/Kokoro-82M', f) for f in ('config.json','kokoro-v1_0.pth',*['voices/'+name+'.pt' for name in sorted({voice,'pm_alex','pf_dora','pm_santa','am_michael'})])]" || goto erro
 "%PY%" -c "from core.wake_word import is_ready, install_and_download; ok,msg=(True,'Hey Jarvis OK') if is_ready() else install_and_download(); print(msg); raise SystemExit(int(not ok))" || goto erro
 
 echo [5/5] Testando os modelos locais. Aguarde...

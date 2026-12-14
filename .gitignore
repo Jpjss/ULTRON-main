@@ -52,3 +52,4 @@ screenshots/
 # Local credentials and private routines
 /config/api_keys.json
 /memory/routines.json
+/config/whatsapp_web/

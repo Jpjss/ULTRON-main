@@ -31,7 +31,7 @@ class KokoroTTS:
 
         self.settings = load_config()
         self.enabled = str((cfg or {}).get("enabled", "1")).strip().lower() not in ("", "0", "false", "no", "off")
-        self.voice = self.settings["kokoro_voice"]
+        self.voice = (cfg or {}).get("kokoro_voice") or self.settings["kokoro_voice"]
         self.speed = self.settings["speed"]
         self.caps = dict(DEFAULT_CAPS, audio_out=True)
         self._pipeline = None
@@ -257,8 +257,13 @@ def available():
 
 PROVIDER = {
     "id": "kokoro", "kind": "tts", "label": "Kokoro / ULTRON",
-    "hint": "Installed Kokoro voice; settings in config/ultron_voice.json",
+    "hint": "Voz local do ULTRON",
     "requires": ("kokoro",),
-    "needs": (Field("enabled", "Speak responses", kind="bool", default="1", required=False),),
+    "needs": (
+        Field("enabled", "Speak responses", kind="bool", default="1", required=False),
+        Field("kokoro_voice", "Voz do Kokoro", kind="choice", required=False,
+              choices=("pm_alex", "pf_dora", "pm_santa", "am_michael"),
+              hint="Português do Brasil: Alex, Dora e Santa. Inglês: Michael."),
+    ),
     "caps": {"audio_out": True}, "factory": KokoroTTS,
 }
