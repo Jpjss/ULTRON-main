@@ -154,19 +154,14 @@ def _value(edit):
     return _normalized(value or "")
 
 
-def _compose(window, doc, editor, receiver, message):
+def _type_text(window, editor, message):
     from pywinauto.keyboard import KeyAction, send_keys
     import win32gui
-
-    editor.click_input()
-    _wait(editor.has_keyboard_focus, "O campo de mensagem não recebeu o foco.", 2)
-    if not _document(window) or not _header(doc, receiver, editor) or _value(editor):
-        raise NotReady("A conversa ou o rascunho mudou. Confira o WhatsApp.")
 
     # Literal UTF-16 input keeps braces, accents and emoji out of the shortcut parser.
     for char in message:
         if win32gui.GetForegroundWindow() != window.handle or not editor.has_keyboard_focus():
-            raise NotReady("O campo de mensagem perdeu o foco. Confira o rascunho.")
+            raise NotReady("O campo de texto perdeu o foco. Confira o WhatsApp.")
         if char == "\n":
             send_keys("+{ENTER}", turn_off_numlock=False)
         else:
@@ -174,6 +169,14 @@ def _compose(window, doc, editor, receiver, message):
             for offset in range(0, len(data), 2):
                 unit = int.from_bytes(data[offset:offset + 2], "little")
                 KeyAction(chr(unit)).run()
+
+
+def _compose(window, doc, editor, receiver, message):
+    editor.click_input()
+    _wait(editor.has_keyboard_focus, "O campo de mensagem não recebeu o foco.", 2)
+    if not _document(window) or not _header(doc, receiver, editor) or _value(editor):
+        raise NotReady("A conversa ou o rascunho mudou. Confira o WhatsApp.")
+    _type_text(window, editor, message)
 
     def verified():
         current = _field(doc)
@@ -184,25 +187,38 @@ def _compose(window, doc, editor, receiver, message):
     return _wait(verified, "O texto do rascunho não foi confirmado. Confira a conversa.", 4)
 
 
+_CHAT_TIME = re.compile(
+    r"\s+(?:\d{1,2}:\d{2}(?: [ap]m)?|ontem|hoje|yesterday|today|"
+    r"\d{1,2}/\d{1,2}/\d{2,4}|(?:segunda|terça|quarta|quinta|sexta)(?:-feira)?|sábado|domingo)$",
+    re.I,
+)
+
+
 def _result(doc, receiver, search):
     area = search.rectangle()
     matches = []
-    for kind in ("Group", "Text"):
+    for kind in ("DataItem", "Group", "Text"):
         for item in doc.descendants(control_type=kind):
             rect = item.rectangle()
-            if not (area.left - 40 <= rect.left <= area.right and rect.top >= area.bottom):
+            if not (area.left - 80 <= rect.left <= area.right and rect.top >= area.bottom):
                 continue
             if not item.is_visible():
                 continue
             # Chrome exposes the contact title as HelpText when emojis are images.
             title = _label(item)
-            if kind == "Group":
+            if kind == "DataItem":
+                # Only the contact title has a trailing timestamp. A full row
+                # can also contain the latest message or a group description.
+                title = _CHAT_TIME.sub("", title)
+            elif kind == "Group":
                 title = _description(item) or title
             if not _matches(title, receiver):
                 continue
             if any(abs(other.rectangle().top - rect.top) < 10 for other, _ in matches):
                 continue
             matches.append((item, title))
+        if matches and kind == "DataItem":
+            break
     return _one(matches, receiver)
 
 
@@ -250,8 +266,17 @@ def _operate(window, receiver, message, submit):
         search = _wait(lambda: _field(doc, search=True), "Não encontrei a busca na lista de conversas.")
         query = _plain_name(receiver) or receiver
         if _value(search).casefold() != query.casefold():
-            search.iface_value.SetValue(query)
-            _wait(lambda: _value(search) == query, "O Chrome não confirmou o nome na busca.", 2)
+            from pywinauto.keyboard import send_keys
+            if not query.isprintable():
+                raise NotReady("Confira os caracteres do nome do contato.")
+            search.click_input()
+            _wait(search.has_keyboard_focus, "O campo de busca não recebeu o foco.", 2)
+            if not _document(window) or not search.has_keyboard_focus():
+                raise NotReady("A aba mudou durante a busca.")
+            send_keys("^a", turn_off_numlock=False)
+            _type_text(window, search, query)
+            _wait(lambda: _value(search).casefold() == query.casefold(),
+                  "O Chrome não confirmou o nome na busca.", 2)
         time.sleep(0.5)
         result, selected_name = _wait(lambda: _result(doc, receiver, search),
                                       "Não encontrei esse contato pelo nome exato.")
@@ -260,8 +285,9 @@ def _operate(window, receiver, message, submit):
         result.click_input()
 
         def confirmed_editor():
-            current = _field(doc)
-            if current and _header(doc, selected_name, current):
+            current_doc = _document(window)
+            current = _field(current_doc) if current_doc else None
+            if current and _header(current_doc, selected_name, current):
                 return current
             return None
 
