@@ -789,13 +789,20 @@ class UltronLive:
         ready = bool(self._wake_detector and self._wake_detector.ready) or wake_is_ready()
         return {"enabled": self._wake_enabled, "awake": self._awake, "ready": ready}
 
+    async def _start_wake_detector(self) -> bool:
+        """Retry a failed startup once without blocking the UI or audio loop."""
+        if await asyncio.to_thread(self._ensure_wake_detector):
+            return True
+        self.ui.write_log("SYS: Falha ao iniciar o Hey Jarvis. Tentando novamente em 2 segundos.")
+        await asyncio.sleep(2)
+        return self._wake_enabled and await asyncio.to_thread(self._ensure_wake_detector)
+
     def _ensure_wake_detector(self) -> bool:
         """Load the detector once (model loads on first start). Idempotent."""
         if self._wake_detector is None:
             self._wake_detector = WakeWordDetector(
                 on_detect=self._on_wake_detected,
                 logger=lambda m: print(f"[Wake] {m}"),
-                notify=lambda m: self.ui.write_log(f"SYS: {m}"),
             )
         if not self._wake_detector.ready:
             return self._wake_detector.start()
@@ -3049,8 +3056,8 @@ class UltronLive:
                     wake_ok = False
                     if self._wake_enabled:
                         # Off the event loop: the first model load takes seconds.
-                        wake_ok = await asyncio.to_thread(self._ensure_wake_detector)
-                        if not wake_ok:
+                        wake_ok = await self._start_wake_detector()
+                        if self._wake_enabled and not wake_ok:
                             self.ui.write_log(
                                 "SYS: Wake word could not start — listening normally instead. "
                                 "Turn WAKE WORD off and on in CONTROLS to set it up again.")
