@@ -295,12 +295,13 @@ def playback_class(**scope):
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "UltronLive")
     cls.body = [n for n in cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
                 and n.name in ("interrupt", "_receive_audio", "_play_audio", "_run_opening_brief",
-                               "_speak_briefing_part", "_send_startup_briefing",
+                               "_speak_briefing_part", "_send_startup_briefing", "_record_turn",
+                               "_opening_routine", "_read_today",
                                "_show_pending_results", "_briefing_news_topic")]
     namespace = {"asyncio": asyncio, "np": np, "time": time, "datetime": datetime,
-                 "print": Mock(), "traceback": __import__("traceback"),
+                 "print": Mock(), "traceback": __import__("traceback"), "history": Mock(),
                  "_clean_transcript": lambda x: x, "_is_repeat_chunk": lambda x, y: False,
-                 "_REPEAT_MIN": 20, "outcome": outcome, "DEFAULT_BRIEF_TOPIC": "top world news today", **scope}
+                 "_REPEAT_MIN": 20, "outcome": outcome, "DEFAULT_BRIEF_TOPIC": "Principais notícias do mundo", **scope}
     exec(compile(ast.Module(body=[cls], type_ignores=[]), str(ROOT/"main.py"), "exec"), namespace)
     return namespace["UltronLive"]
 
@@ -447,6 +448,37 @@ class PlaybackIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class OpeningBriefTests(unittest.IsolatedAsyncioTestCase):
+    async def test_daily_agenda_after_briefing_before_wake_word_sleep(self):
+        app = playback_class()()
+        app._awake = False
+        app._startup_brief_active = True
+        app._routines = Mock()
+        app._routines.session_started.return_value = None
+        app._routines.find_builtin.return_value = {"enabled": True, "trigger": {"type": "startup"}}
+        app._plugin_registry = Mock()
+        app.ui = Mock()
+        app._pending_results = []
+        app._turn_done_event = asyncio.Event()
+        app._playback_done = asyncio.Event()
+        steps = []
+
+        async def briefing(*args):
+            steps.append("briefing")
+
+        async def speak(text):
+            steps.append(text)
+            app._playback_done.set()
+
+        app.session = SimpleNamespace(speak_briefing_text=speak)
+        app._send_startup_briefing = briefing
+        with patch("memory.config_manager.get_plugin_enabled", return_value=True), \
+             patch("plugins.google_agenda.run", return_value="Consulta às 10:00.") as consult:
+            await app._run_opening_brief(app._opening_routine(True))
+            self.assertIsNone(app._opening_routine(False))
+            consult.assert_called_once_with({"acao": "consultar", "periodo": "dia"})
+        self.assertEqual(steps, ["briefing", "Consulta às 10:00."])
+        app.ui.set_state.assert_called_once_with("SLEEPING")
+
     async def test_deep_vocal_greets_before_news_and_previous_recap(self):
         release_news = threading.Event()
         self.addCleanup(release_news.set)
@@ -456,7 +488,7 @@ class OpeningBriefTests(unittest.IsolatedAsyncioTestCase):
             return ["One headline", "Another headline"], "Full news list"
 
         app = playback_class(pop_last_session=lambda: {"summary": "We discussed the project.",
-                                                       "language": "English"}, _fetch_news_sync=fetch)()
+                                                       "language": "pt-br"}, _fetch_news_sync=fetch)()
         app.session = LiveFixture()
         prepared = asyncio.Queue()
         app.session.speak_local = prepared.put_nowait
@@ -473,7 +505,7 @@ class OpeningBriefTests(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(app._run_opening_brief({}))
         self.addAsyncCleanup(self._stop_task, task)
         lines = await asyncio.wait_for(prepared.get(), 2)
-        self.assertRegex(await anext(lines), r"^Good (morning|afternoon|evening), sir\.")
+        self.assertRegex(await anext(lines), r"^(Bom dia|Boa tarde|Boa noite), senhor\.")
         self.assertFalse(release_news.is_set())
         release_news.set()
         self.assertIn("One headline. Another headline.", await anext(lines))
@@ -484,7 +516,7 @@ class OpeningBriefTests(unittest.IsolatedAsyncioTestCase):
         app._playback_done.set()
         await asyncio.wait_for(task, 2)
         app.session.send_client_content.assert_not_awaited()
-        app.ui.show_content.assert_called_once_with("NEWS — top world news today", "Full news list")
+        app.ui.show_content.assert_called_once_with("NOTÍCIAS — Principais notícias do mundo", "Full news list")
         app.ui.set_state.assert_called_once_with("LISTENING")
 
     async def test_listening_waits_for_both_parts_and_ignores_remembered_language(self):
@@ -508,7 +540,7 @@ class OpeningBriefTests(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(app._run_opening_brief({"options": {"news": True}}))
         self.addAsyncCleanup(self._stop_task, task)
         greeting = await asyncio.wait_for(sent.get(), 1)
-        self.assertIn("English", greeting)
+        self.assertIn("Brazilian Portuguese", greeting)
         self.assertNotIn("Spanish", greeting)
         app._turn_done_event.set()  # the model finished, while PCM is still playing
         await asyncio.sleep(.03)
@@ -516,14 +548,14 @@ class OpeningBriefTests(unittest.IsolatedAsyncioTestCase):
         app.ui.set_state.assert_not_called()
         app._playback_done.set()
         headlines = await asyncio.wait_for(sent.get(), 1)
-        self.assertIn("English", headlines)
+        self.assertIn("Brazilian Portuguese", headlines)
         self.assertIn("Test headline.", headlines)
         app.ui.set_state.assert_not_called()
         app.ui.show_content.assert_not_called()
         app._playback_done.set()
         await asyncio.wait_for(task, 1)
         app.ui.set_state.assert_called_once_with("LISTENING")
-        app.ui.show_content.assert_called_once_with("NEWS — top world news today", "Test headline.")
+        app.ui.show_content.assert_called_once_with("NOTÍCIAS — Principais notícias do mundo", "Test headline.")
 
     @staticmethod
     async def _stop_task(task):
@@ -589,7 +621,7 @@ class ModeRoutingTests(TemporaryConfig, unittest.IsolatedAsyncioTestCase):
             async with app._open_session("existing-live-model", {}) as session:
                 self.assertIsInstance(session, GeminiUltronSession)
                 self.assertIs(session.live, live)
-                self.assertEqual(session.tts.voice, "am_michael")
+                self.assertEqual(session.tts.voice, "pm_alex")
                 self.assertTrue(session.tts.settings["enabled"])
                 self.assertIs(app._engine, session)
             self.assertEqual(build.call_args.args[0], "kokoro")

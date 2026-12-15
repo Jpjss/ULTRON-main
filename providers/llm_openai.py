@@ -536,15 +536,26 @@ class OpenAICompatLLM:
                         return
 
             # Retry only the model request, never a tool already handed to the caller.
-            for attempt in range(2):
-                try:
-                    r = await cl.post(f"{self.base}/chat/completions",
-                                      headers=self._headers(), json=dict(body, stream=False))
+            gemini = urlsplit(self.base).hostname == "generativelanguage.googleapis.com"
+            models = self._gemini_order() if gemini else [self.model]
+            retried_read = False
+            for model in models:
+                req = dict(body, model=model, stream=False)
+                if gemini:
+                    _gemini_reasoning(req)
+                while True:
+                    try:
+                        r = await cl.post(f"{self.base}/chat/completions",
+                                          headers=self._headers(), json=req)
+                        break
+                    except self._httpx.ReadError:
+                        if not gemini or retried_read:
+                            raise
+                        retried_read = True
+                        await asyncio.sleep(0.5)
+                if not gemini or r.status_code not in (429, 503):
                     break
-                except self._httpx.ReadError:
-                    if attempt or urlsplit(self.base).hostname != "generativelanguage.googleapis.com":
-                        raise
-                    await asyncio.sleep(0.5)
+                _gemini_rest[model] = time.monotonic() + (60 if r.status_code == 429 else 20)
             if r.status_code >= 400:
                 raise RuntimeError(f"{r.status_code} {_terse(r.text)}")
             msg = ((r.json().get("choices") or [{}])[0].get("message") or {})

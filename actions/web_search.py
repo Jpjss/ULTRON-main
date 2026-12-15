@@ -181,11 +181,12 @@ def _format_ddg(query: str, results: list[dict]) -> str:
     return "\n".join(lines).strip()
 
 
-def _format_news(query: str, results: list[dict]) -> str:
+def _format_news(query: str, results: list[dict], *, briefing=False) -> str:
     if not results:
         return f"No news found for: {query}"
 
-    lines = [f"Latest news: {query}\n"]
+    heading = "Últimas notícias" if briefing else "Latest news"
+    lines = [f"{heading}: {query}\n"]
     for i, r in enumerate(results, 1):
         title = r.get("title", "")
         if not title:
@@ -257,37 +258,48 @@ def _news(query: str) -> str:
     return _news_results(query)[1]
 
 
-DEFAULT_BRIEF_TOPIC = "top world news today"
+DEFAULT_BRIEF_TOPIC = "Principais notícias do mundo"
 
 
 def briefing_news(query: str) -> tuple[list[str], str]:
-    """Read attributed English headlines, with the existing search as a fallback."""
+    """Use Brazilian Portuguese for both sources, including saved legacy routines."""
+    if query == "top world news today":
+        query = DEFAULT_BRIEF_TOPIC
     feed = "https://news.google.com/rss/"
-    params = {"hl": "en-US", "gl": "US", "ceid": "US:en"}
+    params = {"hl": "pt-BR", "gl": "BR", "ceid": "BR:pt-419"}
     if query == DEFAULT_BRIEF_TOPIC:
         feed += "headlines/section/topic/WORLD"
     else:
         feed += "search"
         params["q"] = f"{query} when:1d"
-    try:
-        with urlopen(f"{feed}?{urlencode(params)}", timeout=3) as response:
-            root = ElementTree.fromstring(response.read(512 * 1024))
+    feeds = [(f"{feed}?{urlencode(params)}", "")]
+    if query == DEFAULT_BRIEF_TOPIC:
+        feeds.append(("https://g1.globo.com/rss/g1/mundo/", "g1"))
+    for url, publisher in feeds:
         results = []
-        for item in root.findall("./channel/item")[:8]:
-            title = (item.findtext("title") or "").strip()
-            source = (item.findtext("source") or "").strip()
-            if source and title.endswith(f" - {source}"):
-                title = title[: -(len(source) + 3)].rstrip()
-            if title:
-                results.append({"title": title, "source": source, "url": item.findtext("link")})
+        try:
+            with urlopen(url, timeout=3) as response:
+                # The full feed may be large. Stop after eight complete articles.
+                for _, item in ElementTree.iterparse(response, events=("end",)):
+                    if item.tag != "item":
+                        continue
+                    title = (item.findtext("title") or "").strip()
+                    source = (item.findtext("source") or publisher).strip()
+                    if source and title.endswith(f" - {source}"):
+                        title = title[: -(len(source) + 3)].rstrip()
+                    if title:
+                        results.append({"title": title, "source": source, "url": item.findtext("link")})
+                    item.clear()
+                    if len(results) == 8:
+                        break
+        except (OSError, ElementTree.ParseError) as exc:
+            print(f"[WebSearch] Briefing feed unavailable ({exc}) — trying next source")
         if results:
-            return [item["title"] for item in results], _format_news(query, results)
-    except (OSError, ElementTree.ParseError) as exc:
-        print(f"[WebSearch] Briefing feed unavailable ({exc}) — trying search")
-    return _news_results(query, english=True)
+            return [item["title"] for item in results], _format_news(query, results, briefing=True)
+    return _news_results(query, briefing=True)
 
 
-def _news_results(query: str, *, english: bool = False) -> tuple[list[str], str]:
+def _news_results(query: str, *, briefing: bool = False) -> tuple[list[str], str]:
     """
     DDG first, Gemini as backup.
 
@@ -305,13 +317,15 @@ def _news_results(query: str, *, english: bool = False) -> tuple[list[str], str]
     gemini_query = f"latest news today: {query}" if query else "top world news today"
     ddg_query    = query if query else "world news today"
 
-    options = {"region": "us-en"} if english else {}
+    if briefing:
+        gemini_query = f"Últimas notícias sobre {query}. Responda apenas em português do Brasil."
+    options = {"region": "br-pt"} if briefing else {}
     results = _run_bounded(lambda: _ddg_news(ddg_query, max_results=8, **options),
                            timeout=5.0, label="DDG news")
     if results:
         titles = [r["title"].strip() for r in results if r.get("title", "").strip()]
         if titles:
-            return titles, _format_news(ddg_query, results)
+            return titles, _format_news(ddg_query, results, briefing=briefing)
 
     text = _run_bounded(
         lambda: _gemini_search(gemini_query), timeout=6.0, label="Gemini news"

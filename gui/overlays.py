@@ -1168,7 +1168,7 @@ class MemoryOverlay(_HudOverlay):
 
         from memory.memory_manager import all_entries_for_ui
 
-        hdr = QLabel("🧠  WHAT ULTRON REMEMBERS")
+        hdr = QLabel("🧠  MEMÓRIA DO ULTRON")
         hdr.setFont(hud_font(12, QFont.Weight.Bold))
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         self._lay.addWidget(hdr)
@@ -1179,16 +1179,20 @@ class MemoryOverlay(_HudOverlay):
 
         rows = all_entries_for_ui()
 
-        cap = QLabel(f"{len(rows)} stored facts — newest first. "
-                     f"Nothing here is sent anywhere; it lives in "
-                     f"memory/long_term.json on this machine.")
+        chats = QPushButton("Histórico de conversas")
+        chats.setFont(hud_font(9))
+        chats.setStyleSheet(f"color: {C.TEXT}; border: 1px solid {C.PRI}; padding: 6px;")
+        chats.clicked.connect(self._open_history)
+        self._lay.addWidget(chats)
+        cap = QLabel(f"Fatos salvos neste computador: {len(rows)}. "
+                     "O modelo pode receber fatos e trechos relevantes do histórico.")
         cap.setWordWrap(True)
         cap.setFont(hud_font(7))
         cap.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         self._lay.addWidget(cap)
 
         if not rows:
-            empty = QLabel("Nothing stored yet.")
+            empty = QLabel("Nenhum fato salvo ainda.")
             empty.setFont(hud_font(9))
             empty.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
             self._lay.addWidget(empty)
@@ -1258,6 +1262,10 @@ class MemoryOverlay(_HudOverlay):
         # hint is not final until then. Harmless when the first pass already
         # got it right: _settle is idempotent.
         QTimer.singleShot(0, lambda g=before: self._settle(g))
+
+    def _open_history(self):
+        from gui.history_dialog import HistoryDialog
+        HistoryDialog(self).exec()
 
     def _forget(self, category: str, key: str):
         from memory.memory_manager import forget

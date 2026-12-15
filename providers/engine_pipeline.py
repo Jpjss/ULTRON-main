@@ -245,8 +245,17 @@ class PipelineEngine:
             if total > self._history_chars:
                 cut = i + 1
                 break
-        while cut < len(self._history) and self._history[cut].get("role") == "tool":
-            cut += 1
+        # Keep complete turns. A large tool response must never evict
+        # the user request or leave just the system prompt.
+        users = [i for i, m in enumerate(self._history) if m.get("role") == "user"]
+        current = users[-1] if users else 0
+        if cut > current:
+            tail = self._history[current:]
+            limit = max(512, self._history_chars // len(tail))
+            return [dict(m, content=m["content"][:limit] + " [resultado truncado]")
+                    if m.get("role") == "tool" and isinstance(m.get("content"), str)
+                    and len(m["content"]) > limit else m for m in tail]
+        cut = next((i for i in users if i >= cut), current)
         return self._history[cut:]
 
     # ── the four methods main.py calls ───────────────────────────────────────
@@ -287,12 +296,14 @@ class PipelineEngine:
         else:
             self._vad_floor += (rms - self._vad_floor) * 0.002
 
-        threshold = max(self._vad_floor * _VAD_FLOOR_MARGIN, _VAD_ABSOLUTE_MIN)
+        headset = getattr(self._stt, "headset_mode", False) is True
+        threshold = max(self._vad_floor * _VAD_FLOOR_MARGIN,
+                        0.0035 if headset else _VAD_ABSOLUTE_MIN)
 
         if rms >= threshold:
             self._vad_speech_ms += ms
             self._vad_quiet_ms = 0.0
-            if self._vad_speech_ms >= _VAD_MIN_SPEECH_MS:
+            if self._vad_speech_ms >= (180 if headset else _VAD_MIN_SPEECH_MS):
                 self._vad_started = True
             return
 
@@ -300,7 +311,7 @@ class PipelineEngine:
             # Nothing said yet. Do not let a long quiet stretch accumulate into
             # a buffer that will be transcribed as silence — keep only enough to
             # carry the leading consonant of whatever comes next.
-            keep = int(_a.MIC_RATE * 0.3) * _a.SAMPLE_WIDTH
+            keep = int(_a.MIC_RATE * (0.8 if headset else 0.3)) * _a.SAMPLE_WIDTH
             while self._mic_bytes > keep and len(self._mic) > 1:
                 self._mic_bytes -= len(self._mic.pop(0))
             self._vad_speech_ms = 0.0
@@ -462,6 +473,30 @@ class PipelineEngine:
             return False
         from memory.config_manager import get_plugin_enabled
         tools = self.tool_names()
+        if "computer_control" in tools:
+            from core import notepad
+            recent = " ".join(str(m.get("content", "")) for m in self._history[-9:]
+                              if m.get("role") == "user").lower()
+            action = notepad.intent(content, getattr(self, "_notepad_recent", False)
+                                    or "bloco de notas" in recent)
+            self._notepad_recent = bool(action)
+            if action:
+                erp = action == "create_erp" or ("migra" in recent and "erp" in recent)
+                erp = erp or getattr(self, "_notepad_erp", False)
+                self._notepad_erp = erp
+                answer = await asyncio.to_thread(notepad.local_request, action, erp)
+                self._history.pop()
+                await self.speak_briefing_text(answer)
+                return True
+            self._notepad_erp = False
+        gmail_request = None
+        if "gmail_web" in tools and get_plugin_enabled("gmail_web"):
+            from plugins.gmail_web import local_request as gmail_intent
+            gmail_request = gmail_intent(content)
+        agenda_request = None
+        if "google_agenda" in tools and get_plugin_enabled("google_agenda"):
+            from plugins.google_agenda import local_request
+            agenda_request = local_request(content)
         if "memoria_apps" in tools and get_plugin_enabled("memoria_apps") and re.fullmatch(
             r"(?:ultron[, ]+)?(?:(?:liste|listar|mostre|mostrar)(?: para mim| pra mim)? |quais )?"
             r"(?:os )?(?:apps|aplicativos|programas) (?:estão |estao )?abertos"
@@ -470,6 +505,12 @@ class PipelineEngine:
         ):
             from plugins.memoria_apps import run
             answer = await asyncio.to_thread(run, {})
+        elif gmail_request:
+            from plugins.gmail_web import run
+            answer = await asyncio.to_thread(run, gmail_request)
+        elif agenda_request:
+            from plugins.google_agenda import run
+            answer = await asyncio.to_thread(run, agenda_request)
         elif "focar_janela" in tools and get_plugin_enabled("focar_janela"):
             from plugins.focar_janela import requested_app, run
             app = requested_app(content)
@@ -513,7 +554,12 @@ class PipelineEngine:
             last = self._history[-1] if self._history else {}
             wait_for_send = last.get("role") == "user" and re.search(
                 r"\b(?:whats(?:app)?|zap|mensagem|tente novamente|tente de novo)\b", str(last.get("content", "")), re.I)
-            async for ev in self._llm.chat(self._messages(), self._tools):
+            messages = self._messages()
+            if not any(m.get("role") in ("user", "tool") and m.get("content")
+                       for m in messages):
+                await self._emit(Msg.turn_end())
+                return
+            async for ev in self._llm.chat(messages, self._tools):
                 if ev.get("text"):
                     visible = thinking.feed(ev["text"])
                     if visible and first_word is None:
@@ -654,6 +700,12 @@ class PipelineEngine:
             if (self._queued_inputs and not self._closed and not self._awaiting
                     and self._gen is asyncio.current_task() and not self._gen.cancelling()):
                 self._gen = asyncio.create_task(self._generate(new_turn=True))
+
+    async def speak_briefing_text(self, text: str) -> None:
+        """Play the calendar report locally without another model turn."""
+        await self._emit(Msg.said(text))
+        await self._speak(text)
+        await self._emit(Msg.turn_end())
 
     async def _speak(self, text: str) -> None:
         if self._tts is None:
@@ -1127,6 +1179,8 @@ def _failure_line(what: str, exc: Exception) -> str:
     if "connect" in name or "timeout" in name:
         return (f"I could not reach {what}. It looks like the server is not "
                 f"running or the address is wrong — the details are in the log.")
+    if what == "the language model" and str(exc).startswith("503 "):
+        return "O serviço de IA está temporariamente sobrecarregado. Tente novamente em alguns instantes."
     return f"Something went wrong with {what}. The details are in the log."
 
 

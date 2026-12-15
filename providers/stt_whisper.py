@@ -77,6 +77,22 @@ def _threads() -> int:
     return max(1, min(8, n // 2))
 
 
+def _headset_audio(samples):
+    """Remove low-frequency rumble and gently raise quiet turns at 16 kHz."""
+    import numpy as np
+    if samples.size < 161:
+        return samples
+    # Subtract a centered triangular moving average without delaying speech.
+    kernel = np.bartlett(161).astype(np.float32)
+    kernel /= kernel.sum()
+    clean = samples - np.convolve(samples, kernel, mode="same")
+    peak = float(np.max(np.abs(clean)))
+    if peak < 0.003:
+        return clean
+    gain = min(3.0, 0.90 / peak)
+    return clean * gain
+
+
 class WhisperSTT:
     def __init__(self, cfg: dict):
         self.backend = (cfg.get("backend") or "local").strip().lower()
@@ -86,6 +102,9 @@ class WhisperSTT:
         self.base_url = (cfg.get("base_url") or "").strip()
         self.api_key = (cfg.get("api_key") or "").strip()
         self.download_root = (cfg.get("download_root") or "").strip() or None
+        self.headset_mode = self.backend == "local" and cfg.get("headset_mode") is True
+        self.hotwords = cfg.get("hotwords", "")
+        self.small_path = cfg.get("small_path", "")
         self._model = None
         self._load_lock = asyncio.Lock()
         # Set by each recognition: the language Whisper heard, as a code like
@@ -103,8 +122,12 @@ class WhisperSTT:
     def _load_blocking(self):
         from faster_whisper import WhisperModel
         t0 = time.monotonic()
+        from pathlib import Path
+        source = self.model_name
+        if source == "small" and self.small_path and (Path(self.small_path) / "model.bin").is_file():
+            source = self.small_path
         model = WhisperModel(
-            self.model_name,
+            source,
             device=self.device,
             compute_type=self._compute_type(),
             cpu_threads=_threads(),
@@ -135,8 +158,14 @@ class WhisperSTT:
             return self._model
 
     def _transcribe_blocking(self, samples) -> str:
+        options = {}
+        if self.headset_mode:
+            samples = _headset_audio(samples)
+            options["vad_parameters"] = dict(threshold=0.35, speech_pad_ms=600)
+            if self.hotwords:
+                options["hotwords"] = self.hotwords
         segments, info = self._model.transcribe(
-            samples,
+            samples, **options,
             language=self.language or None,     # None = detect it
             beam_size=1,          # greedy: a voice command is short and beam
                                   # search costs multiples of the time for an

@@ -49,20 +49,18 @@ def is_ready() -> bool:
     with the detector's own Model when it's already running, which intermittently
     returned False and made the UI flicker to 'not downloaded'. Never raises.
     """
-    if not is_installed():
-        return False
     try:
-        import openwakeword
-        models_dir = Path(openwakeword.__file__).resolve().parent / "resources" / "models"
+        # The UI polls this while the audio worker imports the package.
+        # Locate the files without executing openwakeword.__init__.
+        from importlib.util import find_spec
+        spec = find_spec("openwakeword")
+        if not spec or not spec.origin:
+            return False
+        models_dir = Path(spec.origin).resolve().parent / "resources" / "models"
         if not models_dir.is_dir():
             return False
-        has_wake = (any(models_dir.glob(f"{WAKE_MODEL}*.onnx"))
-                    or any(models_dir.glob(f"{WAKE_MODEL}*.tflite")))
-        has_mel = (any(models_dir.glob("melspectrogram*.onnx"))
-                   or any(models_dir.glob("melspectrogram*.tflite")))
-        has_emb = (any(models_dir.glob("embedding_model*.onnx"))
-                   or any(models_dir.glob("embedding_model*.tflite")))
-        return bool(has_wake and has_mel and has_emb)
+        return all(any(models_dir.glob(f"{prefix}*.onnx"))
+                   for prefix in (WAKE_MODEL, "melspectrogram", "embedding_model"))
     except Exception:
         return False
 
@@ -136,11 +134,14 @@ class WakeWordDetector:
         if self._running:
             return True
         try:
-            from openwakeword.model import Model
-            self._model = Model(wakeword_models=[WAKE_MODEL], inference_framework="onnx")
+            # The model submodule can be available before the package defines
+            # get_pretrained_model_paths. Wait for the top-level import.
+            import openwakeword
+            self._model = openwakeword.Model(
+                wakeword_models=[WAKE_MODEL], inference_framework="onnx")
         except Exception as e:
             self._logger(f"Wake word: could not load model — {e}")
-            self._notify("Wake word unavailable — use the WAKE NOW button.")
+            self._notify(f"Hey Jarvis indisponível ({type(e).__name__}): {str(e)[:200]}")
             self._model = None
             return False
         self._running = True
