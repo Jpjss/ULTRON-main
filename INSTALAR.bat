@@ -39,16 +39,16 @@ if errorlevel 1 (
 )
 "%PY%" -m pip check || goto erro
 
-echo [4/5] Preparando modelos Whisper, Kokoro e Hey Jarvis...
-"%PY%" -c "from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-base', max_workers=1, allow_patterns=['config.json','model.bin','tokenizer.json','vocabulary*'])" || goto erro
+echo [4/5] Preparando modelos Whisper Small, Kokoro e Hey Jarvis...
+"%PY%" -m core.install_voice download || goto erro
 "%PY%" -c "from huggingface_hub import hf_hub_download; from core.ultron_voice import load_config; voice=load_config()['kokoro_voice']; [hf_hub_download('hexgrad/Kokoro-82M', f) for f in ('config.json','kokoro-v1_0.pth',*['voices/'+name+'.pt' for name in sorted({voice,'pm_alex','pf_dora','pm_santa','am_michael'})])]" || goto erro
 "%PY%" -c "from core.wake_word import is_ready, install_and_download; ok,msg=(True,'Hey Jarvis OK') if is_ready() else install_and_download(); print(msg); raise SystemExit(int(not ok))" || goto erro
 
 echo [5/5] Testando os modelos locais. Aguarde...
 set "HF_HUB_OFFLINE=1"
 "%PY%" -c "from core.wake_word import WAKE_MODEL; from openwakeword.model import Model; Model(wakeword_models=[WAKE_MODEL], inference_framework='onnx')" || goto erro
-"%PY%" -c "from faster_whisper import WhisperModel; WhisperModel('base', device='cpu', compute_type='int8', local_files_only=True)" || goto erro
 "%PY%" -c "from providers.tts_kokoro import KokoroTTS; voice=KokoroTTS(); voice._init(); assert any(len(r.audio) for r in voice._generate('Ultron online.'))" || goto erro
+"%PY%" -m core.install_voice apply || goto erro
 echo Instalacao concluida. Para abrir o ULTRON, execute na pasta do projeto:
 echo .venv\Scripts\python.exe main.py
 echo Configure sua chave Gemini no aplicativo.
