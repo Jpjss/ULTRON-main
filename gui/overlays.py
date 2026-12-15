@@ -675,6 +675,7 @@ class ConfirmBanner(_HudOverlay):
 
         if detail:
             dtl = QLabel(detail)
+            dtl.setTextFormat(Qt.TextFormat.PlainText)
             dtl.setWordWrap(True)
             dtl.setFont(hud_font(8))
             dtl.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")

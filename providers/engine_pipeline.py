@@ -538,9 +538,16 @@ class PipelineEngine:
         try:
             if single_input and await self._answer_local_app_request():
                 return
-            # Report a single WhatsApp result verbatim, even when Gemini is offline.
+            # Deliver confirmations locally even if Gemini goes offline.
             if not new_turn and len(self._history) >= 2:
                 request, result = self._history[-2:]
+                if (result.get("role") == "tool" and result.get("name") == "google_agenda"
+                        and len(request.get("tool_calls", [])) == 1
+                        and result["content"].startswith("[CONFIRMATION_PENDING] ")):
+                    answer = result["content"].removeprefix("[CONFIRMATION_PENDING] ")
+                    self._history.append({"role": "assistant", "content": answer})
+                    await self.speak_briefing_text(answer)
+                    return
                 if (result.get("role") == "tool" and result.get("name") == "send_message"
                         and len(request.get("tool_calls", [])) == 1
                         and "platform=WhatsApp" in result["content"]):
