@@ -57,3 +57,4 @@ screenshots/
 /config/credentials.json
 /config/token_agenda.json*
 /config/token_gmail.json*
+/config/mantis.dpapi*

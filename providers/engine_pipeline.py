@@ -149,6 +149,7 @@ class PipelineEngine:
             self._read_config(config)
 
         self._history: list[dict] = []
+        self._mantis_reference = None
         self._queue: asyncio.Queue = asyncio.Queue()
         self._gen: Optional[asyncio.Task] = None
         self._closed = False
@@ -371,6 +372,10 @@ class PipelineEngine:
             payload = getattr(fr, "response", None)
             if isinstance(payload, dict) and "result" in payload:
                 payload = payload["result"]
+            if name == "mantis" and isinstance(payload, str):
+                confirmed = re.match(r"^Mantis\. (?:Consultei o chamado |Chamado )(\d+)[.,]", payload)
+                if confirmed:
+                    self._mantis_reference = int(confirmed[1])
             sig = getattr(self, "_pending_sigs", {}).pop(call_id, "")
             if sig:
                 self._done_calls[sig] = _stringify(payload)
@@ -489,6 +494,24 @@ class PipelineEngine:
                 await self.speak_briefing_text(answer)
                 return True
             self._notepad_erp = False
+        if "mantis" in tools and get_plugin_enabled("mantis"):
+            from plugins import mantis
+            request = mantis.local_request(content)
+            if request:
+                if request["acao"] == "semelhantes" and not request.get("numero"):
+                    request["numero"] = self._mantis_reference
+                answer = await asyncio.to_thread(mantis.local_answer, request)
+                if request["acao"] == "ultimo_cliente":
+                    latest = re.match(r"^Mantis\. Chamado (\d+),", answer)
+                    self._mantis_reference = int(latest[1]) if latest else None
+                if request["acao"] == "consultar":
+                    number = request["numero"]
+                    self._mantis_reference = number if answer.startswith(f"Chamado {number},") else None
+                if getattr(self, "show_mantis", None):
+                    self.show_mantis(answer)
+                self._history.pop()
+                await self.speak_briefing_text(answer)
+                return True
         gmail_request = None
         if "gmail_web" in tools and get_plugin_enabled("gmail_web"):
             from plugins.gmail_web import local_request as gmail_intent
@@ -541,6 +564,13 @@ class PipelineEngine:
             # Deliver confirmations locally even if Gemini goes offline.
             if not new_turn and len(self._history) >= 2:
                 request, result = self._history[-2:]
+                if (result.get("role") == "tool" and result.get("name") == "mantis"
+                        and len(request.get("tool_calls", [])) == 1
+                        and result["content"].startswith("Mantis. ")):
+                    answer = result["content"]
+                    self._history.append({"role": "assistant", "content": answer})
+                    await self.speak_briefing_text(answer)
+                    return
                 if (result.get("role") == "tool" and result.get("name") == "google_agenda"
                         and len(request.get("tool_calls", [])) == 1
                         and result["content"].startswith("[CONFIRMATION_PENDING] ")):

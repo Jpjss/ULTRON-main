@@ -2463,6 +2463,27 @@ class UltronLive:
                     self.ui.write_log("SYS: O briefing falhou. Vou consultar a agenda.")
             if routine.get("read_agenda") and session and self.session is session:
                 await self._read_today(session)
+            registry = getattr(self, "_plugin_registry", None)
+            if (session and self.session is session and registry and registry.has("mantis")
+                    and not routine.get("agenda_only")):
+                from memory.config_manager import get_plugin_enabled
+                if get_plugin_enabled("mantis"):
+                    from plugins.mantis import briefing
+                    try:
+                        report = await asyncio.wait_for(asyncio.to_thread(briefing), timeout=30)
+                    except asyncio.TimeoutError:
+                        report = "A consulta ao Mantis demorou demais."
+                    if report and self.session is session:
+                        if hasattr(session, "speak_briefing_text"):
+                            self._playback_done.clear()
+                            self._turn_done_event.clear()
+                            await session.speak_briefing_text(report)
+                            await asyncio.wait_for(self._playback_done.wait(), timeout=30)
+                        elif hasattr(session, "speak_local"):
+                            self.ui.write_log(f"{self._asst_name}: {report}")
+                            await self._speak_briefing_part(session, prepared=report)
+                        else:
+                            self.ui.write_log(f"SYS: {report}")
         except asyncio.CancelledError:
             result = "interrupted"
             raise
@@ -2980,6 +3001,7 @@ class UltronLive:
         # Without push-to-talk nothing else knows when a sentence ended, so the
         # engine finds it in the audio. With push-to-talk the key release is the
         # signal and the detector stays out of the way.
+        engine.show_mantis = lambda text: self.ui.show_content("MANTIS", text)
         engine.auto_turn = not self._ptt_enabled
         self._engine = engine
         try:
