@@ -473,45 +473,37 @@ class MainWindow(QMainWindow):
                               Qt.TransformationMode.SmoothTransformation)
                 )
 
-    def start_camera_stream(self) -> None:
-        self._cam_stop.clear()
+    def start_camera_stream(self, index=0, backend=0) -> None:
+        self._cam_stop.set()
+        self._cam_stop = threading.Event()
         self._cam_stream_sig.emit(True)
-        t = threading.Thread(target=self._cam_loop, daemon=True, name="cam-stream")
-        t.start()
+        threading.Thread(target=self._cam_loop, args=(index, backend, self._cam_stop),
+                         daemon=True, name="cam-stream").start()
 
-    def _cam_loop(self) -> None:
+    def _cam_loop(self, index, backend, stop) -> None:
+        cap = None
         try:
             import cv2
-            # Reuse camera index detected by screen_processor (cached in api_keys.json)
-            cam_idx = 0
-            try:
-                import json as _j
-                cfg = _j.loads((CONFIG_DIR / "api_keys.json").read_text())
-                cam_idx = int(cfg.get("camera_index", 0))
-            except Exception:
-                pass
-            try:
-                backend = cv2.CAP_DSHOW if _OS == "Windows" else cv2.CAP_ANY
-            except AttributeError:
-                backend = 0
-            cap = cv2.VideoCapture(cam_idx, backend)
-            if not cap.isOpened():
-                cap = cv2.VideoCapture(0)
+            cap = cv2.VideoCapture(index, backend)
             if not cap.isOpened():
                 return
             # warm-up frames
             for _ in range(5):
                 cap.read()
-            while not self._cam_stop.wait(0.033) and cap.isOpened():
+            while not stop.wait(0.033) and cap.isOpened():
                 ret, frame = cap.read()
-                if ret and frame is not None:
-                    _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 65])
+                if not ret or frame is None:
+                    break
+                _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 65])
+                if not stop.is_set():
                     self._cam_frame_sig.emit(buf.tobytes())
-            cap.release()
         except Exception as e:
             print(f"[Camera] Stream error: {e}")
         finally:
-            self._cam_stream_sig.emit(False)
+            if cap is not None:
+                cap.release()
+            if stop is self._cam_stop:
+                self._cam_stream_sig.emit(False)
 
     def stop_camera_stream(self) -> None:
         self._cam_stop.set()

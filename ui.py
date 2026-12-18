@@ -361,9 +361,9 @@ class UltronUI:
         except Exception:
             return {}
 
-    def start_camera_stream(self) -> None:
+    def start_camera_stream(self, index=0, backend=0) -> None:
         """Thread-safe: start live camera feed in the full HUD area."""
-        self._win.start_camera_stream()
+        self._win.start_camera_stream(index, backend)
 
     def stop_camera_stream(self) -> None:
         """Thread-safe: stop the live camera feed."""

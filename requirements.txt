@@ -49,6 +49,7 @@ regex  # Unicode emoji clusters in WhatsApp contact names
 # ── Vision & media ────────────────────────────────────────────────────────────
 pillow>=10,<13
 opencv-python>=4.8,<5
+cv2-enumerate-cameras>=1.4,<2; sys_platform == "win32"
 mss>=9,<11
 
 # ── System, files & documents ─────────────────────────────────────────────────

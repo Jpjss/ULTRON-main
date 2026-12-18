@@ -6,6 +6,7 @@ set "PYTHONUTF8=1"
 set "PIP_DEFAULT_TIMEOUT=120"
 set "PIP_DISABLE_PIP_VERSION_CHECK=1"
 set "PY=.venv\Scripts\python.exe"
+if /i "%~1"=="--verificar-camera" goto verificar_camera
 set "HF_HOME=%CD%\.venv\hf"
 set "HF_HUB_DISABLE_XET=1"
 set "HF_HUB_DOWNLOAD_TIMEOUT=120"
@@ -29,6 +30,7 @@ python -m venv .venv || goto erro
 "%PY%" -c "import sys; assert sys.version_info[:2] == (3,12) and sys.maxsize > 2**32" || goto falta_python
 echo [2/5] Instalando dependencias e navegadores...
 "%PY%" -m pip install -r requirements.txt || goto erro
+call :camera || goto erro
 "%PY%" -m playwright install chromium firefox || goto erro
 
 echo [3/5] Instalando reconhecimento de fala, voz e palavra de ativacao...
@@ -55,6 +57,16 @@ echo Configure sua chave Gemini no aplicativo.
 popd
 if /i not "%~1"=="--sem-pausa" pause
 exit /b 0
+
+:verificar_camera
+call :camera || goto erro
+popd
+exit /b 0
+
+:camera
+echo Verificando suporte a webcam USB e integrada sem capturar imagens...
+"%PY%" -m core.check_cameras
+exit /b %errorlevel%
 
 :incompleto
 echo Coloque INSTALAR.bat na raiz do projeto completo, junto ao main.py.

@@ -420,7 +420,8 @@ TOOL_DECLARATIONS = [
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "angle": {"type": "STRING", "description": "'screen' to capture display, 'camera' for webcam. Default: 'screen'"},
+                "angle": {"type": "STRING", "description": "screen for display, camera for webcam"},
+                "camera_source": {"type": "STRING", "description": "For angle camera use usb for external, integrated for notebook, exact device name, or auto if unspecified."},
                 "text":  {"type": "STRING", "description": "The question or instruction about the captured image"}
             },
             "required": ["text"]
@@ -1737,8 +1738,15 @@ class UltronLive:
                     angle     = args.get("angle", "screen").lower()
                     user_text = args.get("text", "What do you see?")
                     if angle == "camera":
-                        img_b, mime_t = await loop.run_in_executor(None, _capture_camera)
-                        self.ui.start_camera_stream()
+                        self.ui.stop_camera_stream()
+                        try:
+                            source = str(args.get("camera_source") or "auto")
+                            img_b, mime_t, index, backend = await asyncio.to_thread(
+                                _capture_camera, source, with_device=True)
+                        except Exception:
+                            self._vision_busy = False
+                            raise
+                        self.ui.start_camera_stream(index, backend)
                         self._vision_cam_active = True
                         print(f"[Vision] 📷 Camera: {len(img_b):,} bytes")
                         _stall = "camera"

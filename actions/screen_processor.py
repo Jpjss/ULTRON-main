@@ -115,66 +115,67 @@ def _cv2_backend() -> int:
     return cv2.CAP_ANY
 
 
-def _probe_camera(index: int, backend: int, warmup: int = 5) -> bool:
+def camera_options(source="auto"):
+    import re
+    from memory.config_manager import load_api_keys
+    preferred = int(load_api_keys().get("camera_index") or 0)
+    source = source.strip().casefold()
+    if _get_os() != "windows":
+        return [(int(source) if source.isdigit() else preferred, _cv2_backend())]
+    from cv2_enumerate_cameras import enumerate_cameras
+    options = []
+    for backend in (cv2.CAP_DSHOW, cv2.CAP_MSMF):
+        try:
+            devices = list(enumerate_cameras(backend))
+        except RuntimeError:
+            continue
+        if source in ("auto", ""):
+            matches = sorted(devices, key=lambda d: d.index != preferred)
+        elif source.isdigit():
+            matches = [d for d in devices if d.index == int(source)]
+        elif source in ("usb", "external", "externa", "integrated", "integrada", "notebook"):
+            internal = source in ("integrated", "integrada", "notebook")
+            matches = []
+            for d in devices:
+                name = d.name.casefold()
+                built_in = re.search(r"integrated|integrada|built.in|internal|front camera|notebook|user facing", name)
+                if re.search(r"virtual|infrared|\bir camera\b", name):
+                    continue
+                if (internal and built_in) or (not internal and not built_in and
+                        (d.vid or "usb" in name or "i-look" in name)):
+                    matches.append(d)
+        else:
+            matches = [d for d in devices if source == d.name.casefold()]
+        if len(matches) > 1 and source not in ("auto", ""):
+            raise RuntimeError("Escolha a webcam pelo nome: " + ", ".join(d.name for d in matches))
+        options.extend((d.index, backend) for d in matches)
+    if not options:
+        raise RuntimeError("Webcam solicitada não encontrada. Confira a conexão ou indique o nome da câmera.")
+    return options
 
+
+def _capture_camera(source="auto", *, with_device=False):
     if not _CV2:
-        return False
-    cap = cv2.VideoCapture(index, backend)
-    if not cap.isOpened():
-        cap.release()
-        return False
-    for _ in range(warmup):
-        cap.read()
-    ret, frame = cap.read()
-    cap.release()
-    if not ret or frame is None:
-        return False
-    return bool(np.mean(frame) > 8)
+        raise RuntimeError("OpenCV indisponível.")
+    for index, backend in camera_options(source):
+        cap = cv2.VideoCapture(index, backend)
+        try:
+            if not cap.isOpened():
+                continue
+            for _ in range(10):
+                ret, frame = cap.read()
+                if ret and frame is not None:
+                    break
+            if not ret or frame is None:
+                continue
+            image = _encode_camera(frame)
+            return (*image, index, backend) if with_device else image
+        finally:
+            cap.release()
+    raise RuntimeError("Não consegui abrir a webcam. Confira a permissão para aplicativos da área de trabalho e se outro app está usando a câmera.")
 
 
-def _detect_camera_index() -> int:
-
-    backend = _cv2_backend()
-    print("[Vision] 🔍 Auto-detecting camera...")
-    for idx in range(6):
-        if _probe_camera(idx, backend):
-            print(f"[Vision] ✅ Camera found at index {idx}")
-            _save_config_key("camera_index", idx)
-            return idx
-        print(f"[Vision] ⚠️  Camera index {idx}: no usable frame")
-
-    print("[Vision] ⚠️  No camera found — defaulting to index 0")
-    _save_config_key("camera_index", 0)
-    return 0
-
-
-def _get_camera_index() -> int:
-    cfg = _load_config()
-    if "camera_index" in cfg:
-        return int(cfg["camera_index"])
-    return _detect_camera_index()
-
-
-def _capture_camera() -> tuple[bytes, str]:
-    if not _CV2:
-        raise RuntimeError("OpenCV (cv2) is not installed. Run: pip install opencv-python")
-
-    index   = _get_camera_index()
-    backend = _cv2_backend()
-    cap     = cv2.VideoCapture(index, backend)
-
-    if not cap.isOpened():
-        raise RuntimeError(f"Camera index {index} could not be opened.")
-
-    for _ in range(10):
-        cap.read()
-
-    ret, frame = cap.read()
-    cap.release()
-
-    if not ret or frame is None:
-        raise RuntimeError("Camera returned no frame.")
-
+def _encode_camera(frame):
     if _PIL:
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         img = PIL.Image.fromarray(rgb)
