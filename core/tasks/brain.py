@@ -144,11 +144,18 @@ def ask(system: str, turns: list, decls: list | None) -> dict:
 
     decls = strip_meta(decls) if decls else None
     rungs: list = []
-    if gemini.api_key():
+    has_key = bool(gemini.api_key())
+    if has_key:
         ladder = [m for m in gemini._LADDERS[gemini.SMART]
                   if m != gemini.LIVE and not m.startswith(gemini.PROVIDER_PREFIX)]
         rungs = gemini.usable_rungs(ladder)
     provider = list(gemini._provider_rungs(gemini.SMART))
+    if not provider and not has_key:
+        from memory import config_manager as config
+        if config.get_provider_mode() == config.PROVIDER_MODE_PIPELINE:
+            pid = config.get_pipeline().get("llm")
+            if pid == "openai_compat@gemini" and config.get_provider_config(pid).get("api_key"):
+                provider.append(gemini.PROVIDER_PREFIX + pid)
     rungs = (provider + rungs) if (provider and gemini._provider_first()) else (rungs + provider)
     if not rungs:
         raise NoModel("no Gemini key and no provider configured", transient=False)

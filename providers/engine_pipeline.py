@@ -482,6 +482,18 @@ class PipelineEngine:
             from core import notepad
             recent = " ".join(str(m.get("content", "")) for m in self._history[-9:]
                               if m.get("role") == "user").lower()
+            from core.terminal_watch import watch
+            notify = getattr(self, "terminal_notify", None)
+            command = watch.interpret(content, recent)
+            if command is None and re.fullmatch(r"\s*(?:sim[, ]+)?inicie[.! ]*", content, re.I):
+                previous = self._history[-2] if len(self._history) > 1 else {}
+                if previous.get("role") == "assistant":
+                    command = watch.confirm_offer(str(previous.get("content", "")))
+            if notify and command is not None:
+                answer = await asyncio.to_thread(watch.request, command, notify)
+                self._history.pop()
+                await self.speak_briefing_text(answer)
+                return True
             action = notepad.intent(content, getattr(self, "_notepad_recent", False)
                                     or "bloco de notas" in recent)
             self._notepad_recent = bool(action)
@@ -564,6 +576,13 @@ class PipelineEngine:
             # Deliver confirmations locally even if Gemini goes offline.
             if not new_turn and len(self._history) >= 2:
                 request, result = self._history[-2:]
+                if (result.get("role") == "tool" and result.get("name") == "background_tasks"
+                        and len(request.get("tool_calls", [])) == 1
+                        and result["content"].startswith("Terminal. ")):
+                    answer = result["content"]
+                    self._history.append({"role": "assistant", "content": answer})
+                    await self.speak_briefing_text(answer)
+                    return
                 if (result.get("role") == "tool" and result.get("name") == "mantis"
                         and len(request.get("tool_calls", [])) == 1
                         and result["content"].startswith("Mantis. ")):

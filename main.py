@@ -1261,6 +1261,7 @@ class UltronLive:
         if self._wake_enabled and not self._awake:
             self.ui.write_log("SYS: I'm asleep — say 'Hey Jarvis' or tap WAKE NOW first.")
             return
+        self._last_user_speech = time.monotonic()
         self._pending_results.clear()
         # A typed user command is an explicit new turn. In the local pipeline,
         # stop the current TTS generation and discard already-buffered speech
@@ -1675,6 +1676,17 @@ class UltronLive:
         if not self._is_speaking:
             self.ui.set_state("THINKING")
 
+
+        if name == "background_tasks" and args.get("action") == "start" and not args.get("at"):
+            from core.terminal_watch import background_monitor, watch
+            command = background_monitor(str(args.get("task", "")))
+            if command is not None:
+                engine = self._engine
+                if engine and "computer_control" in engine.tool_names():
+                    report = await asyncio.to_thread(watch.request, command, engine.terminal_notify)
+                else:
+                    report = "Não iniciei o monitoramento. Ative o controle do computador no modo local."
+                return types.FunctionResponse(id=fc.id, name=name, response={"result": "Terminal. " + report})
 
         if name == "save_memory":
             category = args.get("category", "notes")
@@ -3001,6 +3013,17 @@ class UltronLive:
         # Without push-to-talk nothing else knows when a sentence ended, so the
         # engine finds it in the audio. With push-to-talk the key release is the
         # signal and the detector stays out of the way.
+        def terminal_notify(message):
+            self.ui.write_log(f"SYS: {message}")
+            self.ui.show_content("TERMINAL", message)
+            loop = self._loop
+            if loop and loop.is_running():
+                def announce():
+                    if self._engine is not None:
+                        asyncio.create_task(self._engine.speak_briefing_text(message))
+                loop.call_soon_threadsafe(announce)
+
+        engine.terminal_notify = terminal_notify
         engine.show_mantis = lambda text: self.ui.show_content("MANTIS", text)
         engine.auto_turn = not self._ptt_enabled
         self._engine = engine
