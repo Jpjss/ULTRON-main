@@ -259,6 +259,9 @@ class UltronUI:
         while not self._win._ready:
             time.sleep(0.1)
 
+    def whatsapp_active(self, active: bool):
+        self._win._wa_active_sig.emit(active)
+
     def show_content(self, title: str, text: str):
         """Thread-safe: display content in the panel below the HUD."""
         self._win._content_sig.emit(title[:48], text[:4000])

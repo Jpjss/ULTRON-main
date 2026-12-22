@@ -168,7 +168,48 @@ class MantisTests(unittest.TestCase):
         m.run(dict(acao="status",numero=41,status="resolvido"))
         self.api.mc_issue_update.assert_not_called()
         self.assertIn("atualizado",confirm._pending.run())
-        self.api.mc_issue_update.assert_called_once_with("Ana","senha-fictícia",41,{"status":{"id":80}})
+        self.api.mc_issue_update.assert_called_once_with("Ana","senha-fictícia",41,
+            {"status":{"id":80}, "summary":"Teste", "description":"Cliente ABC"})
+
+    def test_legacy_status(self):
+        old = issue()
+        old.project, old.reporter, old.handler = Obj(id=9), Obj(id=7), Obj(id=5)
+        old.category = "Suporte"
+        self.api.mc_issue_get.return_value = old
+        self.api.mc_enum_status.return_value = [Obj(id=80, name="Resolvido")]
+        self.api.mc_issue_update.return_value = False
+        m.run(dict(acao="status", numero="00041", status="resolvido"))
+        self.assertIn("está em Atribuído", confirm._pending.run())
+        self.assertEqual(self.api.mc_issue_update.call_args.args[-1], dict(
+            status={"id":80}, project={"id":9}, handler={"id":5}, reporter={"id":7},
+            category="Suporte", summary=old.summary, description=old.description))
+
+    def test_status_fault(self):
+        from zeep.exceptions import Fault
+        self.api.mc_enum_status.return_value = [Obj(id=80, name="Resolvido")]
+        self.api.mc_issue_update.side_effect = Fault("Access denied: segredo")
+        m.run(dict(acao="status", numero=41, status="resolvido"))
+        result = confirm._pending.run()
+        self.assertIn("permissão", result)
+        self.assertNotIn("segredo", result)
+        self.assertIn("Atribuído", result)
+
+    def test_status_timeout_verified(self):
+        self.api.mc_enum_status.return_value = [Obj(id=80, name="Resolvido")]
+        self.api.mc_issue_get.side_effect = [issue(), issue(), issue(status=80)]
+        self.api.mc_issue_update.side_effect = TimeoutError()
+        m.run(dict(acao="status", numero=41, status="resolvido"))
+        self.assertIn("atualizado", confirm._pending.run())
+        self.assertEqual(self.api.mc_issue_update.call_count, 1)
+
+    def test_changed_during_confirmation(self):
+        changed = issue()
+        changed.description = "Alterado"
+        self.api.mc_enum_status.return_value = [Obj(id=80, name="Resolvido")]
+        self.api.mc_issue_get.side_effect = [issue(), changed]
+        m.run(dict(acao="status", numero=41, status="resolvido"))
+        self.assertIn("mudou", confirm._pending.run())
+        self.api.mc_issue_update.assert_not_called()
 
     def test_create(self):
         self.api.mc_project_get_categories.return_value=["Fiscal"]

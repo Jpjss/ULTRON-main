@@ -472,12 +472,54 @@ class PipelineEngine:
         self._done_calls.clear()
         self._rounds = 0
 
+    async def _whatsapp_check(self, inputs):
+        """Handle checks before tool selection, even with pasted timestamps or queued alerts."""
+        from memory.config_manager import get_plugin_enabled
+        for entry in reversed(inputs):
+            raw = entry.get("content")
+            if not isinstance(raw, str):
+                continue
+            line = " ".join(raw.split())
+            watch_command = getattr(self, "whatsapp_command", None)
+            if watch_command and watch_command(line):
+                self._history.remove(entry)
+                await self._emit(Msg.turn_end())
+                return True
+            match = re.search(r"\b(?:teste|testar|verifique)\s+(?:a conex[aã]o (?:d[oa] )?|o )?"
+                              r"whats\s*app(?: web)?\b(.*)$", line, re.I)
+            if not match:
+                continue
+            tail = match[1].strip(" .?!")
+            dest = re.fullmatch(r"(?:com o|no) (contato|grupo) (.{1,80})", tail, re.I)
+            if tail and not dest:
+                answer = "Não enviei nada. Para verificar um grupo, diga teste o WhatsApp com o grupo e o nome."
+            elif not get_plugin_enabled("whatsapp_web") or not {"whatsapp_web", "send_message"}.intersection(self.tool_names()):
+                answer = "O teste do WhatsApp está indisponível. Nenhum envio foi solicitado."
+            else:
+                from plugins._whatsapp_core import operate
+                target = dest[2].strip() if dest else ""
+                if dest and dest[1].casefold() == "grupo":
+                    target = "grupo: " + target
+                answer = await asyncio.to_thread(operate, target, message="", submit=False)
+            self._last_whatsapp_check = answer if dest and dest[1].casefold() == "grupo" else None
+            self._history.append({"role": "assistant", "content": answer})
+            await self.speak_briefing_text(answer)
+            return True
+        return False
+
     async def _answer_local_app_request(self) -> bool:
         content = self._history[-1]["content"]
         if not isinstance(content, str):
             return False
         from memory.config_manager import get_plugin_enabled
         tools = self.tool_names()
+        if re.fullmatch(r"\s*(?:mas )?(?:voc[eê] )?(?:encontrou|envontrou|achou|localizou) o grupo[?!. ]*", content, re.I):
+            previous = self._history[-2] if len(self._history) > 1 else {}
+            result = getattr(self, "_last_whatsapp_check", None)
+            answer = result if result and previous.get("content") == result else "Não tenho confirmação do grupo. Faça um teste pelo nome."
+            self._history.append({"role": "assistant", "content": answer})
+            await self.speak_briefing_text(answer)
+            return True
         if "computer_control" in tools:
             from core import notepad
             recent = " ".join(str(m.get("content", "")) for m in self._history[-9:]
@@ -561,6 +603,7 @@ class PipelineEngine:
         return True
 
     async def _generate(self, new_turn=False) -> None:
+        inputs = list(self._queued_inputs) if new_turn else []
         single_input = new_turn and len(self._queued_inputs) == 1
         if new_turn:
             self._begin_inputs()
@@ -571,6 +614,8 @@ class PipelineEngine:
         thinking = _ReasoningFilter()
         pending = ""            # visible text not yet a whole sentence
         try:
+            if inputs and await self._whatsapp_check(inputs):
+                return
             if single_input and await self._answer_local_app_request():
                 return
             # Deliver confirmations locally even if Gemini goes offline.

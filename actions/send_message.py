@@ -299,10 +299,14 @@ def send_message(
     # The action registry already runs on a worker. Return the actual WhatsApp
     # result to the conversation instead of a background-start acknowledgement.
     if _resolve_platform(platform) is _send_whatsapp:
+        from plugins._whatsapp_core import preview
         log = getattr(player, "write_log", print)
+        preview(player, receiver, message_text, "Verificando o contato em segundo plano…")
         log("WhatsApp: verificando a conversa e o envio…")
         result = _send_whatsapp(receiver, message_text, log)
-        log(whatsapp_summary(result))
+        summary = whatsapp_summary(result)
+        log(summary)
+        preview(player, receiver, message_text, summary)
         return result
 
     preview = message_text[:50] + ("…" if len(message_text) > 50 else "")
@@ -324,12 +328,15 @@ def send_message(
 
 
 def whatsapp_summary(result):
+    draft = (" Rascunho original restaurado." if " draft=restored " in result + " " else
+             " Recupere o rascunho pelo ícone da extensão do ULTRON antes de fechar o Chrome."
+             if " draft=recovery " in result + " " else "")
     if result.startswith("status=done action=send_message verified=true "):
-        return "O WhatsApp confirmou o envio. A entrega ao destinatário ainda não foi verificada."
+        return "O WhatsApp confirmou o envio. A entrega ao destinatário ainda não foi verificada." + draft
     if result.startswith("status=unverified "):
-        return "O envio ficou sem confirmação. Confira a conversa antes de tentar novamente."
+        return "O envio ficou sem confirmação. Confira a conversa antes de tentar novamente." + draft
     if 'reason="' in result:
-        return "Não enviei. " + result.split('reason="', 1)[1].split('"', 1)[0]
+        return "Não enviei. " + result.split('reason="', 1)[1].split('"', 1)[0] + draft
     return "Não consegui confirmar o envio pelo WhatsApp."
 
 
@@ -389,7 +396,8 @@ TOOL = {
         "Sends a text message via WhatsApp, Telegram, or another messaging "
         "platform. Write 'message_text' in the USER'S OWN LANGUAGE, exactly "
         "what they asked to be said. "
-        "For WhatsApp use the existing Google Chrome tab with the exact saved contact name "
+        "For WhatsApp work in the background only. Never open or focus Chrome to send. "
+        "Use the exact saved contact name or 'grupo: NAME' for WhatsApp groups "
         "as receiver. No phone number required. Use this tool after authorization, including for an identical draft. "
         "It waits for WhatsApp confirmation. Other platforms send in the background. On "
         "status=started say only that you are sending it, never that it is "
@@ -405,7 +413,7 @@ TOOL = {
         "properties": {
             "receiver": {
                 "type": "STRING",
-                "description": "Recipient contact name"
+                "description": "Recipient contact name, or grupo: Faculdade for a WhatsApp group named Faculdade"
             },
             "message_text": {
                 "type": "STRING",

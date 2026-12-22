@@ -55,6 +55,7 @@ screenshots/
 /memory/routines.json
 /memory/tasks/
 /config/whatsapp_web/
+/config/whatsapp_extension/
 /config/credentials.json
 /config/token_agenda.json*
 /config/token_gmail.json*

@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "ULTRON WhatsApp pessoal",
+  "version": "1.3.1",
+  "minimum_chrome_version": "120",
+  "permissions": ["alarms", "storage"],
+  "action": {"default_popup": "draft.html"},
+  "host_permissions": ["https://web.whatsapp.com/*"],
+  "background": {"service_worker": "worker.js"},
+  "content_scripts": [{"matches": ["https://web.whatsapp.com/*"], "js": ["content.js"]}],
+  "content_security_policy": {"extension_pages": "script-src 'self'; object-src 'none'; connect-src ws://127.0.0.1:48761"}
+}

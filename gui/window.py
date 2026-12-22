@@ -99,6 +99,7 @@ class MainWindow(QMainWindow):
     _state_sig      = pyqtSignal(str)
     _visemes_sig    = pyqtSignal(object, float, float)
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
+    _wa_active_sig = pyqtSignal(bool)
     _codejob_sig    = pyqtSignal(object)     # dev_agent job state — live coding panel
     _reconfig_sig   = pyqtSignal()           # trigger setup overlay from any thread
     _camera_sig     = pyqtSignal(bytes)      # show camera frame preview (small overlay)
@@ -400,6 +401,7 @@ class MainWindow(QMainWindow):
         self._state_sig.connect(self._apply_state)
         self._visemes_sig.connect(self._apply_visemes)
         self._content_sig.connect(self._show_content)
+        self._wa_active_sig.connect(self._wa_stop.setVisible)
         self._codejob_sig.connect(self._show_code_job)
         self._reconfig_sig.connect(self._show_setup)
         self._camera_sig.connect(self._show_camera_frame)
@@ -1607,6 +1609,19 @@ class MainWindow(QMainWindow):
         cmd.body.addWidget(self._file_hint)
 
         cmd.body.addWidget(self._build_input_row())
+        self._wa_stop = QPushButton("■ PARAR WHATSAPP")
+        self._wa_stop.setStyleSheet(btn_css("primary"))
+        self._wa_stop.hide()
+        self._wa_stop.clicked.connect(self._stop_whatsapp)
+        wa_row = QHBoxLayout()
+        self._wa_review = QPushButton("CONVERSAS")
+        self._wa_review.setStyleSheet(btn_css("primary"))
+        self._wa_review.hide()
+        self._wa_review.clicked.connect(self._review_whatsapp)
+        self._wa_active_sig.connect(self._wa_review.setVisible)
+        wa_row.addWidget(self._wa_review)
+        wa_row.addWidget(self._wa_stop)
+        cmd.body.addLayout(wa_row)
 
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -2866,6 +2881,85 @@ class MainWindow(QMainWindow):
             threading.Thread(target=self.on_text_command, args=(cmd,), daemon=True).start()
 
     # ────────────────────────────────────────────────────────────────────────────
+
+    def _review_whatsapp(self):
+        from PyQt6.QtWidgets import QDialog, QPlainTextEdit
+        from plugins._whatsapp_watch import monitor, Inbox
+        with monitor.lock:
+            inbox = monitor.session
+            if not isinstance(inbox, Inbox):
+                if inbox:
+                    self._show_content("WhatsApp", monitor.report(inbox))
+                return
+            snapshot = {n:dict(c, history=list(c["history"])) for n,c in inbox.chats.items()}
+        dialog = QDialog(self)
+        dialog.setWindowTitle("WhatsApp • Revisar prévias")
+        dialog.resize(430, 360)
+        layout = QVBoxLayout(dialog)
+        contacts = QComboBox()
+        contacts.addItems(list(snapshot))
+        layout.addWidget(contacts)
+        history = QPlainTextEdit()
+        history.setReadOnly(True)
+        layout.addWidget(history)
+        reply = QPlainTextEdit()
+        reply.setPlaceholderText("Escreva ou edite a resposta")
+        layout.addWidget(reply)
+        actions = QHBoxLayout()
+        layout.addLayout(actions)
+        remove = QPushButton("Parar este contato")
+        review = QPushButton("Revisar envio")
+        actions.addWidget(remove)
+        actions.addWidget(review)
+        edits = {}
+        current = [None]
+        def refresh():
+            name = contacts.currentText()
+            with monitor.lock:
+                if monitor.session is not inbox or name not in inbox.chats:
+                    dialog.reject()
+                    return
+                live = inbox.chats[name]
+                chat = dict(live, history=list(live["history"]))
+            if name == current[0] and chat == snapshot[name]:
+                return
+            if current[0] and reply.document().isModified():
+                edits[current[0]] = (snapshot[current[0]]["ticket"], reply.toPlainText())
+            current[0] = name
+            snapshot[name] = chat
+            lines = [chat["state"]] + [("Contato: " + item["contato"] if "contato" in item else item["ultron"])
+                                      for item in chat["history"]]
+            edit = edits.get(name)
+            stale = edit is not None and edit[0] != chat["ticket"]
+            if stale:
+                lines.insert(0, "A prévia mudou. Rascunho preservado e envio bloqueado. Reabra para revisar.")
+            history.setPlainText("\n".join(lines))
+            reply.setPlainText(edit[1] if edit else chat["suggestion"])
+            reply.document().setModified(False)
+            reply.setReadOnly(stale or not chat["ticket"])
+            review.setEnabled(bool(chat["ticket"]) and not stale)
+        def stop_contact():
+            with monitor.lock:
+                if monitor.session is inbox:
+                    monitor.remove_contact(contacts.currentText())
+            dialog.reject()
+        contacts.currentTextChanged.connect(refresh)
+        refresh()
+        timer = QTimer(dialog)
+        timer.timeout.connect(refresh)
+        timer.start(500)
+        remove.clicked.connect(stop_contact)
+        review.clicked.connect(dialog.accept)
+        accepted = dialog.exec()
+        timer.stop()
+        dialog.deleteLater()
+        if accepted:
+            name = contacts.currentText()
+            inbox.review(name,snapshot[name]["ticket"],reply.toPlainText())
+
+    def _stop_whatsapp(self):
+        from plugins._whatsapp_watch import monitor
+        monitor.stop()
 
     def _do_interrupt(self):
         if self.on_interrupt:

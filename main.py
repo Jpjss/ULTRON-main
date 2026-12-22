@@ -1250,6 +1250,9 @@ class UltronLive:
             self.ui.write_log(f"SYS: Falha ao salvar o histórico local ({type(exc).__name__}).")
 
     def _on_text_command(self, text: str):
+        from plugins._whatsapp_watch import monitor
+        if monitor.command(text, self.ui):
+            return
         if not self._loop or not self.session:
             self.ui.write_log("SYS: The assistant is connecting. Try again when it shows online.")
             return
@@ -1318,6 +1321,7 @@ class UltronLive:
             # queued when the user mutes from the Qt thread; omitting the final
             # update while muted leaves that stale SPEAKING label visible.
             self.ui.set_state("MUTED" if self.ui.muted else
+                              "SLEEPING" if self._wake_enabled and not self._awake else
                               "THINKING" if self._startup_brief_active else "LISTENING")
 
     def set_push_to_talk(self, enabled: bool) -> str:
@@ -3032,12 +3036,19 @@ class UltronLive:
                 loop.call_soon_threadsafe(announce)
 
         engine.terminal_notify = terminal_notify
+        from plugins._whatsapp_watch import monitor, VoiceAlerts
+        alerts = VoiceAlerts(monitor, self, engine)
+        monitor.voice = alerts
+        engine.whatsapp_command = lambda text: monitor.command(text, self.ui)
         engine.show_mantis = lambda text: self.ui.show_content("MANTIS", text)
         engine.auto_turn = not self._ptt_enabled
         self._engine = engine
         try:
             yield engine
         finally:
+            alerts.close()
+            if monitor.voice is alerts:
+                monitor.voice = None
             self._engine = None
             await engine.close()
 
@@ -3412,6 +3423,8 @@ def _exit_process(code: int = 0) -> None:
 
 def main():
     ui = UltronUI("face.png")
+    from plugins import _whatsapp_bridge
+    _whatsapp_bridge.start(ui.write_log)
     holder: dict = {}
 
     def runner():

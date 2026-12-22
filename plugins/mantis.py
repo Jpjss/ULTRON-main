@@ -123,6 +123,41 @@ def _service(data, session):
                         timeout=data.get("timeout", 30))
 
 
+def _status_payload(issue, target):
+    # Legacy MantisConnect requires the original project and issue fields.
+    # Do not replay notes, attachments, custom fields or workflow resolution.
+    payload = {"status": {"id": target.id}}
+    for field in ("project", "reporter", "handler"):
+        value = getattr(getattr(issue, field, None), "id", None)
+        if value is not None:
+            payload[field] = {"id": value}
+    for field in ("category", "summary", "description"):
+        value = getattr(issue, field, None)
+        if value is not None:
+            payload[field] = value
+    return payload
+
+
+def _write_error(exc):
+    from zeep.exceptions import Fault, ValidationError
+    if isinstance(exc, Fault):
+        message = _fold(str(exc))
+        if any(word in message for word in ("denied", "rights", "permission", "permiss", "negado")):
+            return "O Mantis recusou a operação por falta de permissão."
+        for token, label in (("category", "categoria"), ("project", "projeto"),
+                             ("resolution", "resolução"), ("handler", "responsável"),
+                             ("summary", "título"), ("description", "descrição"),
+                             ("status", "status"), ("custom field", "campo personalizado")):
+            if token in message:
+                return f"O Mantis recusou a operação. Verifique o campo {label}."
+        return "O Mantis recusou a operação SOAP. Confira as regras do projeto."
+    if isinstance(exc, ValidationError):
+        return "Os campos não passaram na validação SOAP."
+    if "timeout" in type(exc).__name__.lower():
+        return "O tempo de resposta do Mantis esgotou."
+    return "Falha na comunicação com o Mantis."
+
+
 def _execute(api, data, p, brief):
     def call(method, *args):
         return getattr(api, method)(data["user"], data["password"], *args)
@@ -186,14 +221,29 @@ def _execute(api, data, p, brief):
         if item.status.id == target.id:
             return "O chamado já está nesse status."
         detail = f"{heading}\nAlterar para {_name(target)}?"
+        if data["url"].startswith("http://"):
+            detail += "\nHTTP sem criptografia. Login, senha e dados do chamado serão transmitidos."
         def write():
             latest = call("mc_issue_get", number)
-            if latest.last_updated != item.last_updated or latest.status.id != item.status.id:
+            if (int(latest.id) != number or latest.last_updated != item.last_updated
+                    or latest.status.id != item.status.id
+                    or _status_payload(latest, target) != _status_payload(item, target)):
                 return "O chamado mudou. Não alterei o status."
-            if call("mc_issue_update", number, {"status": {"id": target.id}}):
-                if call("mc_issue_get", number).status.id == target.id:
-                    return f"Status do chamado {number} atualizado para {_name(target)}."
-            return ""
+            error = ""
+            try:
+                call("mc_issue_update", number, _status_payload(latest, target))
+            except Exception as exc:
+                error = _write_error(exc) + " "
+            # Never repeat the write, even after a timeout.
+            try:
+                saved = call("mc_issue_get", number)
+                if int(saved.id) != number or saved.status.id is None:
+                    raise ValueError("invalid issue")
+            except Exception:
+                return f"{error}Não consegui verificar o chamado {number}. Consulte antes de repetir."
+            if saved.status.id == target.id:
+                return f"Status do chamado {number} atualizado para {_name(target)}."
+            return f"{error}Alteração não confirmada. Chamado {number} está em {_name(saved.status)}."
     else:
         return "Ação do Mantis desconhecida."
 
@@ -208,8 +258,8 @@ def _execute(api, data, p, brief):
                 result = write()
             if result:
                 return result
-        except Exception:
-            pass
+        except Exception as exc:
+            return _write_error(exc) + " Confira o Mantis antes de repetir."
         return "Não confirmei a alteração. Confira o Mantis antes de repetir."
 
     if confirm.pending_title():
