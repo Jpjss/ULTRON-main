@@ -79,9 +79,14 @@ class ChromeTests(unittest.TestCase):
 
     def test_send_panel(self):
         from actions.send_message import send_message
+        from core import confirm
         player = Mock()
-        with patch.object(wa, "send", return_value='status=failed reason="indisponível"'):
+        with patch.object(wa, "send", return_value='status=failed reason="indisponível"') as send, patch.object(confirm,"request") as gate:
             send_message(dict(platform="WhatsApp", receiver="Ana", message_text="Teste"), player=player)
+            send.assert_not_called()
+            self.assertIn("Ana",gate.call_args.args[2])
+            self.assertIn("Teste",gate.call_args.args[2])
+            gate.call_args.args[-1]()
         self.assertEqual(player.show_content.call_count, 2)
         body = player.show_content.call_args.args[1]
         for expected in ("Ana", "Teste", "Não enviei"):

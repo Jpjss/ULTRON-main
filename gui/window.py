@@ -126,6 +126,8 @@ class MainWindow(QMainWindow):
 
         # Load customization from config
         _cfg = _read_full_config()
+        self._island_enabled = bool(_cfg.get("dynamic_island", True))
+        self._island = None
         self._assistant_name: str = (_cfg.get("assistant_name") or "ULTRON").strip()
         _display = self._assistant_name.upper()
 
@@ -151,6 +153,7 @@ class MainWindow(QMainWindow):
         self.on_voice_change   = None   # callable: () -> None — rebuild session with new voice
         self.on_audio_device_change = None  # callable: () -> None — reopen audio streams
         self._confirm_overlay  = None   # live ConfirmBanner, if one is on screen
+        self.on_confirmation_visible = None
         self.get_plugins       = None   # callable: () -> list[dict], set by UltronLive
         self.get_plugin_settings = None # callable: () -> list[dict] settings schemas, set by UltronLive
         self.on_wake_toggle    = None   # callable: (enable: bool) -> str, set by UltronLive
@@ -442,6 +445,10 @@ class MainWindow(QMainWindow):
         sc_full.activated.connect(self._toggle_fullscreen)
         sc_intr = QShortcut(QKeySequence("Escape"), self)
         sc_intr.activated.connect(self._do_interrupt)
+        from gui.island import Island
+        self._island = Island(self)
+        if self._island_enabled and self._ready:
+            self._island.show()
 
     def _show_camera_frame(self, img_bytes: bytes):
         """Slot — display camera preview overlay (main thread)."""
@@ -1720,10 +1727,27 @@ class MainWindow(QMainWindow):
         w.adjustSize()
         return w
 
+        self._island_btn = _row(QPushButton())
+        self._island_btn.clicked.connect(self._toggle_island)
+        self._style_island()
     def _warm_wake_state(self) -> None:
         """Work out the wake-word state off the UI thread, once.
 
         It used to be resolved when the drawer opened, and that made opening the
+    def _style_island(self):
+        self._island_btn.setText("◉  ILHA DINÂMICA: " + ("ON" if self._island_enabled else "OFF"))
+        self._island_btn.setStyleSheet(btn_css("on" if self._island_enabled else "off"))
+
+    def _toggle_island(self):
+        from memory.config_manager import update_config
+        self._island_enabled = not self._island_enabled
+        self._island.setVisible(self._island_enabled)
+        self._style_island()
+        try:
+            update_config(dynamic_island=self._island_enabled)
+        except OSError:
+            self._log.append_log("SYS: Não consegui salvar a preferência da ilha dinâmica.")
+
         drawer take two seconds the first time — measured at 2.10s, all of it
         `import openwakeword` dragging in onnxruntime behind it. The button
         count had nothing to do with it; the Qt thread was simply waiting on an
@@ -2802,7 +2826,7 @@ class MainWindow(QMainWindow):
     def _show_confirm_banner(self, title: str, detail: str):
         self._hide_confirm_banner()
         ov = ConfirmBanner(title, detail, parent=self.centralWidget())
-        ov.answered.connect(self._on_confirm_answered)
+        ov.answered.connect(lambda accepted: self._on_confirm_answered(accepted, pending))
         self._centre_overlay(ov)
         self._confirm_overlay = ov
 
@@ -2813,18 +2837,27 @@ class MainWindow(QMainWindow):
             ov.deleteLater()
             self._confirm_overlay = None
 
-    def _on_confirm_answered(self, accepted: bool):
+    def _on_confirm_answered(self, accepted: bool, pending):
         # Tear the banner down first: core.confirm.resolve() may be about to
         # shut the machine down, and a live widget mid-callback is not where you
         # want to be when that happens.
-        self._hide_confirm_banner()
+        from core import confirm
+        pending = confirm.current()
+        if not pending or pending.title != title:
+            return
         try:
             from core.confirm import resolve
-            resolve(bool(accepted))
+            resolve(bool(accepted),expected=pending)
         except Exception as e:
             self._log.append_log(f"ERR: Confirmation failed — {e}")
+        self._island.show_confirmation(pending)
+        QTimer.singleShot(int(confirm.TIMEOUT_SECONDS*1000)+100, lambda: confirm.resolve(False,expected=pending))
+        if pending.key in confirm.WHATSAPP_KEYS and self.on_confirmation_visible:
+            self.on_confirmation_visible(pending)
 
     def _open_plugin_manager(self):
+        if self._island:
+            self._island.clear_confirmation()
         plugins = self.get_plugins() if self.get_plugins else []
         cw = self.centralWidget()
         ov = PluginManagerOverlay(plugins, parent=cw)
@@ -3019,6 +3052,8 @@ class MainWindow(QMainWindow):
                     or str(providers.get("mode") or "").lower() == "pipeline")
 
     def _show_setup(self):
+        if self._island is not None:
+            self._island.set_state(state)
         ov = SetupOverlay(self.centralWidget())
         cw = self.centralWidget()
         ow, oh = 460, 440
@@ -3057,3 +3092,5 @@ class MainWindow(QMainWindow):
         self._log.append_log(f"SYS: Initialised. OS={os_name.upper()}. {self._assistant_name} online.")
 
 
+        if self._island_enabled and self._island is not None:
+            self._island.show()

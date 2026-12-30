@@ -20,8 +20,9 @@ THE DESIGN HERE
       1. An action calls `request(...)` with a callable that does the real work.
       2. This module hands the UI a banner with CONFIRM / CANCEL and returns
          IMMEDIATELY with a sentence for the model to say out loud.
-      3. If — and only if — the user presses CONFIRM, the UI calls `resolve()`,
-         which runs the stored callable off the Qt thread.
+      3. A button press calls `resolve()` to run the stored callable off the
+         Qt thread. WhatsApp sends also accept a short local microphone reply
+         after the spoken question, bound to that specific pending request.
 
     Nothing blocks. The model keeps talking while the banner is up, so this
     costs no latency at all; in fact it is cheaper than the old gate, which
@@ -44,6 +45,7 @@ from typing import Callable, Optional
 # normal "hang on, let me look at the screen" pause without leaving a live
 # shutdown button sitting on the HUD for the rest of the day.
 TIMEOUT_SECONDS = 90.0
+WHATSAPP_KEYS = frozenset(("wa_send", "wa_reply"))
 
 
 @dataclass
@@ -94,6 +96,8 @@ def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
                 f"not available, so I have not done it.")
 
     with _lock:
+        if _pending and time.monotonic() - _pending.at <= TIMEOUT_SECONDS:
+            return "Há outra confirmação pendente. Este pedido não foi iniciado."
         _pending = _Pending(key=key, title=title, detail=detail,
                             run=run, at=time.monotonic())
 
@@ -112,7 +116,15 @@ def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
     )
 
 
-def resolve(accepted: bool) -> None:
+def current():
+    """Snapshot for UI/voice binding. Never expose the callable to the model."""
+    with _lock:
+        if _pending and time.monotonic() - _pending.at <= TIMEOUT_SECONDS:
+            return _pending
+    return None
+
+
+def resolve(accepted: bool, *, expected=None) -> None:
     """Called by the UI when the user presses CONFIRM or CANCEL.
 
     Runs the stored callable on a worker thread — this is invoked from the Qt
@@ -121,6 +133,8 @@ def resolve(accepted: bool) -> None:
     global _pending
 
     with _lock:
+        if expected is not None and _pending is not expected:
+            return
         p, _pending = _pending, None
 
     if _hide_cb:

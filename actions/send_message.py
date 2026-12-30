@@ -296,18 +296,22 @@ def send_message(
             to=receiver, platform=platform,
         )
 
-    # The action registry already runs on a worker. Return the actual WhatsApp
-    # result to the conversation instead of a background-start acknowledgement.
     if _resolve_platform(platform) is _send_whatsapp:
+        from core import confirm
         from plugins._whatsapp_core import preview
         log = getattr(player, "write_log", print)
-        preview(player, receiver, message_text, "Verificando o contato em segundo plano…")
-        log("WhatsApp: verificando a conversa e o envio…")
-        result = _send_whatsapp(receiver, message_text, log)
-        summary = whatsapp_summary(result)
-        log(summary)
-        preview(player, receiver, message_text, summary)
-        return result
+        if any(c in receiver for c in "\r\n\t") or len(receiver) > 100:
+            return "Não enviei. Informe um único contato ou grupo."
+
+        def send_approved():
+            preview(player, receiver, message_text, "Verificando o contato em segundo plano…")
+            result = _send_whatsapp(receiver, message_text, log)
+            summary = whatsapp_summary(result)
+            preview(player, receiver, message_text, summary)
+            return summary
+
+        detail = f"Para: {receiver}\n\n{message_text}"
+        return confirm.request("wa_send", "Enviar pelo WhatsApp?", detail, send_approved)
 
     preview = message_text[:50] + ("…" if len(message_text) > 50 else "")
     print(f"[SendMessage] 📨 {platform} → {receiver}: {preview}")
@@ -399,7 +403,7 @@ TOOL = {
         "For WhatsApp work in the background only. Never open or focus Chrome to send. "
         "Use the exact saved contact name or 'grupo: NAME' for WhatsApp groups "
         "as receiver. No phone number required. Use this tool after authorization, including for an identical draft. "
-        "It waits for WhatsApp confirmation. Other platforms send in the background. On "
+        "WhatsApp requires approval in the local interface before sending. Never claim a pending message was sent. Other platforms send in the background. On "
         "status=started say only that you are sending it, never that it is "
         "sent. The result follows separately: status=done means it was "
         "confirmed sent, not necessarily delivered. status=unverified means the "

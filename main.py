@@ -1330,6 +1330,9 @@ class UltronLive:
 
         self._ptt_enabled = bool(enabled)
         self._ptt_held = False
+        engine = self._engine
+        if hasattr(engine, "set_auto_turn") and self._loop and self._loop.is_running():
+            self._loop.call_soon_threadsafe(engine.set_auto_turn, not self._ptt_enabled)
         if not enabled:
             if self._ptt is not None:
                 self._ptt.stop()
@@ -1353,6 +1356,8 @@ class UltronLive:
 
     def _on_ptt(self, held: bool) -> None:
         """Chord pressed or released — may arrive on the hotkey thread."""
+        if not self._ptt_enabled:
+            return
         self._ptt_held = held
         if held:
             # Holding the key is also a way to wake it, so push-to-talk works
@@ -1910,8 +1915,51 @@ class UltronLive:
                 audio=types.Blob(
                     data=msg["data"],
                     mime_type=msg.get("mime_type", "audio/pcm"),
-                )
+                ),
+                **({"local_at":msg.get("local_at")} if hasattr(self.session, "arm_whatsapp") else {})
             )
+
+    def _confirmation_visible(self, pending):
+        loop = self._loop
+        if loop and loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._ask_whatsapp(pending), loop)
+
+    async def _ask_whatsapp(self, pending):
+        engine = self._engine
+        if not hasattr(engine, "arm_whatsapp"):
+            return
+        try:
+            while self._engine is engine and confirm_gate.current() is pending:
+                gen = getattr(engine, "_gen", None)
+                if not (self._startup_brief_active or self._is_speaking or engine._awaiting
+                        or (gen and not gen.done())):
+                    break
+                await asyncio.sleep(0.15)
+            if self._engine is not engine or confirm_gate.current() is not pending:
+                return
+            self._playback_done.clear()
+            self._turn_done_event.clear()
+            requested = time.time()
+            can_listen = (not self.ui.muted and not self._phone_active and
+                          (not self._wake_enabled or self._awake))
+            prompt = ("Posso enviar a mensagem do WhatsApp que está na tela?"
+                      if can_listen else "Confirme ou cancele o envio do WhatsApp na tela.")
+            if not await engine.speak_briefing_text(prompt) or not can_listen:
+                return
+            async with asyncio.timeout(20):
+                while True:
+                    await self._playback_done.wait()
+                    if self._playback_end > requested and not self._is_speaking:
+                        break
+                    # A previous turn may have drained while TTS was starting.
+                    self._playback_done.clear()
+            if (self._engine is engine and confirm_gate.current() is pending
+                    and self._playback_end > requested and not self.ui.muted and not self._phone_active
+                    and (not self._wake_enabled or self._awake)):
+                engine.arm_whatsapp(pending)
+                self.ui.write_log("SYS: WhatsApp • Diga sim ou não em até 15 segundos.")
+        except Exception:
+            self.ui.write_log("SYS: Confirmação por voz indisponível. Use os botões na tela.")
 
     async def _listen_audio(self):
         print("[ULTRON] 🎤 Mic started")
@@ -1983,7 +2031,7 @@ class UltronLive:
                 data = indata.tobytes()
                 loop.call_soon_threadsafe(
                     self.out_queue.put_nowait,
-                    {"data": data, "mime_type": "audio/pcm"}
+                    {"data": data, "mime_type": "audio/pcm", "local_at": time.monotonic()}
                 )
                 # Feed the live mic level to the HUD so the waveform reacts to
                 # the user's actual voice while listening. Purely cosmetic — any
@@ -3041,7 +3089,7 @@ class UltronLive:
         monitor.voice = alerts
         engine.whatsapp_command = lambda text: monitor.command(text, self.ui)
         engine.show_mantis = lambda text: self.ui.show_content("MANTIS", text)
-        engine.auto_turn = not self._ptt_enabled
+        engine.set_auto_turn(not self._ptt_enabled)
         self._engine = engine
         try:
             yield engine
@@ -3062,6 +3110,7 @@ class UltronLive:
         # The confirmation gate is useless without a way to ask, and a memory
         # trim is invisible without a way to say so. Both are bound once here
         # rather than passed down through every action signature.
+        self.ui._win.on_confirmation_visible = self._confirmation_visible
         confirm_gate.bind(
             show = self.ui.show_confirm,
             hide = self.ui.hide_confirm,

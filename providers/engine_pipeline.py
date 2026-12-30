@@ -260,7 +260,26 @@ class PipelineEngine:
         return self._history[cut:]
 
     # ── the four methods main.py calls ───────────────────────────────────────
-    async def send_realtime_input(self, *, audio) -> None:
+    def set_auto_turn(self, enabled: bool) -> None:
+        """Switch on the engine loop, discarding audio from the previous mode."""
+        if enabled == self.auto_turn:
+            return
+        self._mic.clear()
+        self._mic_bytes = 0
+        self._reset_vad()
+        self._vad_floor = 0.001 if getattr(self._stt, "headset_mode", False) is True else _VAD_ABSOLUTE_MIN
+        self.auto_turn = enabled
+
+    def arm_whatsapp(self, pending):
+        from core import confirm
+        if pending is None or pending.key not in confirm.WHATSAPP_KEYS or confirm.current() is not pending:
+            return
+        self._mic.clear()
+        self._mic_bytes = 0
+        self._reset_vad()
+        self._wa_window = (pending, time.monotonic())
+
+    async def send_realtime_input(self, *, audio, local_at=None) -> None:
         """Microphone PCM. Buffered until the turn ends; recognised then.
 
         Nothing is sent anywhere while the user is still speaking. With no STT
@@ -272,6 +291,11 @@ class PipelineEngine:
         data = _pcm_of(audio)
         if not data:
             return
+        window = getattr(self, "_wa_window", None)
+        if window and local_at is not None and local_at < window[1]:
+            return  # Discard queued samples captured before the question ended.
+        if window and (local_at is None or time.monotonic()-window[1]>15):
+            self._wa_window = None
         self._mic.append(data)
         self._mic_bytes += len(data)
         if self.auto_turn:
@@ -301,14 +325,26 @@ class PipelineEngine:
         threshold = max(self._vad_floor * _VAD_FLOOR_MARGIN,
                         0.0035 if headset else _VAD_ABSOLUTE_MIN)
 
+        max_bytes = int(_a.MIC_RATE * _VAD_MAX_TURN_S) * _a.SAMPLE_WIDTH
+        if self._mic_bytes >= max_bytes and self._vad_started:
+            self._reset_vad()
+            await self.flush_microphone()
+            return
         if rms >= threshold:
             self._vad_speech_ms += ms
             self._vad_quiet_ms = 0.0
-            if self._vad_speech_ms >= (180 if headset else _VAD_MIN_SPEECH_MS):
+            onset = 120 if getattr(self, "_wa_window", None) else (180 if headset else _VAD_MIN_SPEECH_MS)
+            if self._vad_speech_ms >= onset:
                 self._vad_started = True
             return
 
         if not self._vad_started:
+            # A single soft consonant between voiced frames need not restart onset.
+            if headset and self._vad_speech_ms:
+                self._vad_quiet_ms += ms
+                if self._vad_quiet_ms <= 80:
+                    return
+                self._vad_quiet_ms = 0.0
             # Nothing said yet. Do not let a long quiet stretch accumulate into
             # a buffer that will be transcribed as silence — keep only enough to
             # carry the leading consonant of whatever comes next.
@@ -319,8 +355,7 @@ class PipelineEngine:
             return
 
         self._vad_quiet_ms += ms
-        max_bytes = int(_a.MIC_RATE * _VAD_MAX_TURN_S) * _a.SAMPLE_WIDTH
-        if self._vad_quiet_ms >= _VAD_SILENCE_MS or self._mic_bytes >= max_bytes:
+        if self._vad_quiet_ms >= _VAD_SILENCE_MS:
             self._reset_vad()
             await self.flush_microphone()
 
@@ -659,6 +694,11 @@ class PipelineEngine:
             if not any(m.get("role") in ("user", "tool") and m.get("content")
                        for m in messages):
                 await self._emit(Msg.turn_end())
+                if (result.get("role") == "tool" and result.get("name") == "send_message"
+                        and result["content"].startswith("[CONFIRMATION_PENDING]")):
+                    self._history.append({"role":"assistant","content":"Envio pendente de confirmação local."})
+                    await self._emit(Msg.turn_end())
+                    return
                 return
             async for ev in self._llm.chat(messages, self._tools):
                 if ev.get("text"):
@@ -802,13 +842,13 @@ class PipelineEngine:
                     and self._gen is asyncio.current_task() and not self._gen.cancelling()):
                 self._gen = asyncio.create_task(self._generate(new_turn=True))
 
-    async def speak_briefing_text(self, text: str) -> None:
+    async def speak_briefing_text(self, text: str) -> bool:
         """Play the calendar report locally without another model turn."""
         await self._emit(Msg.said(text))
-        await self._speak(text)
+        produced = await self._speak(text)
         await self._emit(Msg.turn_end())
 
-    async def _speak(self, text: str) -> None:
+    async def _speak(self, text: str) -> int | None:
         if self._tts is None:
             return
         text = _speakable(text)
@@ -824,6 +864,7 @@ class PipelineEngine:
         # it — this is the only place that knows both halves.
         kwargs = {}
         language = getattr(self._stt, "detected_language", "")
+        return bool(produced)
         if language and _accepts_language(self._tts):
             kwargs["language"] = language
         try:
@@ -873,6 +914,7 @@ class PipelineEngine:
         if text:
             t["chars"] = t.get("chars", 0) + len(text)
 
+        return total
     def _print_timing(self) -> None:
         import os
 
@@ -997,6 +1039,7 @@ class PipelineEngine:
             # alerts and screenshots — see the comment there.
             #
             # It also clears main.py's stall watchdog immediately, so a local
+        window = getattr(self, "_wa_window", None)
             # model taking its time never looks like a dead connection.
             await self._emit(Msg.heard(text))
             await self.send_client_content(
@@ -1016,6 +1059,19 @@ class _ReasoningFilter:
         `<think>...</think>`. Several servers pass that straight through as
         ordinary content.
 
+            if window:
+                from core import confirm
+                if self._wa_window is window:
+                    self._wa_window = None
+                    pending, since = window
+                    word = text.casefold().strip(" .!?,")
+                    if (time.monotonic()-since <= 15 and confirm.current() is pending
+                            and word in ("sim", "confirmo", "pode enviar", "não", "nao", "cancelar", "cancele")):
+                        confirm.resolve(word in ("sim", "confirmo", "pode enviar"), expected=pending)
+                    elif confirm.current() is pending:
+                        self._log("SYS: Resposta não reconhecida. Confirme ou cancele na tela.")
+                await self._emit(Msg.turn_end())
+                return text
         Without this the assistant reads its own reasoning aloud: half a minute
         of "the user is greeting me, I should respond warmly, let me consider..."
         spoken in full, before the greeting. It also lands in the activity log,
