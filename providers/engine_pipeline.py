@@ -542,6 +542,21 @@ class PipelineEngine:
             return True
         return False
 
+    async def _vscode_request(self, inputs):
+        import sys
+        if sys.platform != "win32" or "open_app" not in self.tool_names():
+            return False
+        from core import vscode
+        for entry in reversed(inputs):
+            text = entry.get("content")
+            if entry.get("role") == "user" and isinstance(text, str) and vscode.requested(text):
+                self._notepad_recent = self._notepad_erp = False
+                self._history.remove(entry)
+                answer = await asyncio.to_thread(vscode.open_editor)
+                await self.speak_briefing_text(answer)
+                return True
+        return False
+
     async def _answer_local_app_request(self) -> bool:
         content = self._history[-1]["content"]
         if not isinstance(content, str):
@@ -649,6 +664,8 @@ class PipelineEngine:
         thinking = _ReasoningFilter()
         pending = ""            # visible text not yet a whole sentence
         try:
+            if inputs and await self._vscode_request(inputs):
+                return
             if inputs and await self._whatsapp_check(inputs):
                 return
             if single_input and await self._answer_local_app_request():
@@ -678,6 +695,11 @@ class PipelineEngine:
                     await self.speak_briefing_text(answer)
                     return
                 if (result.get("role") == "tool" and result.get("name") == "send_message"
+                        and result["content"].startswith("[CONFIRMATION_PENDING]")):
+                    self._history.append({"role":"assistant","content":"Envio pendente de confirmação local."})
+                    await self._emit(Msg.turn_end())
+                    return
+                if (result.get("role") == "tool" and result.get("name") == "send_message"
                         and len(request.get("tool_calls", [])) == 1
                         and "platform=WhatsApp" in result["content"]):
                     from actions.send_message import whatsapp_summary
@@ -694,11 +716,6 @@ class PipelineEngine:
             if not any(m.get("role") in ("user", "tool") and m.get("content")
                        for m in messages):
                 await self._emit(Msg.turn_end())
-                if (result.get("role") == "tool" and result.get("name") == "send_message"
-                        and result["content"].startswith("[CONFIRMATION_PENDING]")):
-                    self._history.append({"role":"assistant","content":"Envio pendente de confirmação local."})
-                    await self._emit(Msg.turn_end())
-                    return
                 return
             async for ev in self._llm.chat(messages, self._tools):
                 if ev.get("text"):
@@ -847,6 +864,7 @@ class PipelineEngine:
         await self._emit(Msg.said(text))
         produced = await self._speak(text)
         await self._emit(Msg.turn_end())
+        return bool(produced)
 
     async def _speak(self, text: str) -> int | None:
         if self._tts is None:
@@ -864,7 +882,6 @@ class PipelineEngine:
         # it — this is the only place that knows both halves.
         kwargs = {}
         language = getattr(self._stt, "detected_language", "")
-        return bool(produced)
         if language and _accepts_language(self._tts):
             kwargs["language"] = language
         try:
@@ -897,6 +914,7 @@ class PipelineEngine:
         # situations that a duration on its own cannot tell apart.
         t["spoke_s"] = t.get("spoke_s", 0.0) + (
             total / float(_a.SPEAKER_RATE * _a.SAMPLE_WIDTH))
+        return total
 
     # ── where the seconds went ───────────────────────────────────────────────
     # A local pipeline is three services in series, and when a turn takes
@@ -914,7 +932,6 @@ class PipelineEngine:
         if text:
             t["chars"] = t.get("chars", 0) + len(text)
 
-        return total
     def _print_timing(self) -> None:
         import os
 
@@ -1022,6 +1039,7 @@ class PipelineEngine:
         if self._stt is None or not self._mic:
             return ""
         pcm, self._mic, self._mic_bytes = b"".join(self._mic), [], 0
+        window = getattr(self, "_wa_window", None)
         from . import audio as _a
 
         self._timing = {"heard_s": _a.duration_s(pcm, sample_rate)}
@@ -1039,9 +1057,21 @@ class PipelineEngine:
             # alerts and screenshots — see the comment there.
             #
             # It also clears main.py's stall watchdog immediately, so a local
-        window = getattr(self, "_wa_window", None)
             # model taking its time never looks like a dead connection.
             await self._emit(Msg.heard(text))
+            if window:
+                from core import confirm
+                if self._wa_window is window:
+                    self._wa_window = None
+                    pending, since = window
+                    word = text.casefold().strip(" .!?,")
+                    if (time.monotonic()-since <= 15 and confirm.current() is pending
+                            and word in ("sim", "confirmo", "pode enviar", "não", "nao", "cancelar", "cancele")):
+                        confirm.resolve(word in ("sim", "confirmo", "pode enviar"), expected=pending)
+                    elif confirm.current() is pending:
+                        self._log("SYS: Resposta não reconhecida. Confirme ou cancele na tela.")
+                await self._emit(Msg.turn_end())
+                return text
             await self.send_client_content(
                 turns={"role": "user", "parts": [{"text": text}]})
         return text
@@ -1059,19 +1089,6 @@ class _ReasoningFilter:
         `<think>...</think>`. Several servers pass that straight through as
         ordinary content.
 
-            if window:
-                from core import confirm
-                if self._wa_window is window:
-                    self._wa_window = None
-                    pending, since = window
-                    word = text.casefold().strip(" .!?,")
-                    if (time.monotonic()-since <= 15 and confirm.current() is pending
-                            and word in ("sim", "confirmo", "pode enviar", "não", "nao", "cancelar", "cancele")):
-                        confirm.resolve(word in ("sim", "confirmo", "pode enviar"), expected=pending)
-                    elif confirm.current() is pending:
-                        self._log("SYS: Resposta não reconhecida. Confirme ou cancele na tela.")
-                await self._emit(Msg.turn_end())
-                return text
         Without this the assistant reads its own reasoning aloud: half a minute
         of "the user is greeting me, I should respond warmly, let me consider..."
         spoken in full, before the greeting. It also lands in the activity log,

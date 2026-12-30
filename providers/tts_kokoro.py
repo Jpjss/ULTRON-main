@@ -32,6 +32,17 @@ class KokoroTTS:
         self.settings = load_config()
         self.enabled = str((cfg or {}).get("enabled", "1")).strip().lower() not in ("", "0", "false", "no", "off")
         self.voice = (cfg or {}).get("kokoro_voice") or self.settings["kokoro_voice"]
+        if self.voice == "jarvis":
+            from copy import deepcopy
+            self.settings = deepcopy(self.settings)
+            self.voice = self.settings["kokoro_voice"] = "pm_alex"
+            self.settings["speed"] = 0.99
+            self.settings["pitch"].update(semitones=-1.5, preserve_formants=True)
+            self.settings["eq"].update(low_shelf_db=1.0, bass_peak_db=0.5,
+                                       presence_db=1.5, high_shelf_db=0.0)
+            self.settings["growl"]["enabled"] = False
+            self.settings["metallic"]["enabled"] = False
+            self.settings["reverb"]["wet"] = 0.025
         self.speed = self.settings["speed"]
         self.caps = dict(DEFAULT_CAPS, audio_out=True)
         self._pipeline = None
@@ -262,8 +273,8 @@ PROVIDER = {
     "needs": (
         Field("enabled", "Speak responses", kind="bool", default="1", required=False),
         Field("kokoro_voice", "Voz do Kokoro", kind="choice", required=False,
-              choices=("pm_alex", "pf_dora", "pm_santa", "am_michael"),
-              hint="Português do Brasil: Alex, Dora e Santa. Inglês: Michael."),
+              choices=("jarvis", "pm_alex", "pf_dora", "pm_santa", "am_michael"),
+              hint="Português do Brasil: JARVIS (Alex com efeitos leves), Alex, Dora e Santa. Inglês: Michael."),
     ),
     "caps": {"audio_out": True}, "factory": KokoroTTS,
 }

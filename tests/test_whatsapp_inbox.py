@@ -57,6 +57,16 @@ class InboxTests(unittest.TestCase):
             thread.assert_not_called()
             self.assertIsNone(self.inbox.chats["Ana"]["ticket"])
 
+    def test_activity_without_unread_marker(self):
+        self.owner.voice = Mock()
+        with patch("plugins._whatsapp_inbox.threading.Thread") as thread:
+            self.inbox.update([dict(name="Ana",state="activity")])
+            self.inbox.update([dict(name="Ana",state="ready")])
+            self.owner.voice.enqueue.assert_called_once_with(self.inbox,"Ana",True)
+            self.assertIn("prévia mudou",self.inbox.report())
+            self.assertIsNone(self.inbox.chats["Ana"]["ticket"])
+            thread.assert_not_called()
+
     def test_confirmed_target(self):
         self.inbox.chats["Ana"].update(ticket="a",suggestion="Olá")
         with patch("plugins._whatsapp_inbox.confirm.pending_title",return_value=""), patch(

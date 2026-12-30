@@ -419,7 +419,7 @@
     }
     function preview(entry) {
         const {row,label}=entry;
-        const badge=row.querySelector('[aria-label*="não lida" i],[aria-label*="unread" i],[data-testid="icon-unread-count"]');
+        const badge=row.querySelector('[aria-label*="não lida" i],[aria-label*="não lid" i],[aria-label*="unread" i],[data-testid="icon-unread-count"],[data-testid="unread-count"]');
         const unread=badge ? (badge.getAttribute("aria-label") || text(badge) || "1") : "";
         const candidates=[...row.querySelectorAll('span[title],span[dir="ltr"],span[dir="auto"]')]
             .filter(el=>el!==label && !el.contains(label) && !label.contains(el) && !badge?.contains(el) &&
@@ -447,6 +447,10 @@
             if (old && old.stamp!==now.stamp && now.unread && now.body) {
                 next.ticket=crypto.randomUUID();
                 result.push({name,state:"new",body:now.body,ticket:next.ticket});
+            } else if (old?.title && !now.unread && now.body && old.body!==now.body &&
+                       !/^(?:digitando|gravando|typing|recording|online)(?:…|\.{3})?$/i.test(now.body) &&
+                       !/^\d{1,2}:\d\d$/.test(now.body)) {
+                result.push({name,state:"activity"});
             } else result.push({name,state:now.unread && !now.body?"hidden":"ready",ticket:next.ticket});
             inbox.contacts.set(name,next);
         }

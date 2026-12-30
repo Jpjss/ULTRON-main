@@ -8,6 +8,20 @@ from core import confirm
 from plugins import google_agenda as agenda
 
 
+class ConsultationTests(unittest.TestCase):
+    def test_week_question(self):
+        for text in ("tem algo na agenda para essa semana ?", "Ultron, tenho algo marcado nessa semana?"):
+            request = agenda.local_request(text)
+            self.assertEqual(request["acao"], "consultar")
+            self.assertEqual(request["periodo"], "semana")
+        self.assertIsNone(agenda.local_request("tem algo na agenda para essa semana? cancele tudo"))
+
+    def test_invalid_grant(self):
+        from google.auth.exceptions import RefreshError
+        with patch.object(agenda, "_consult", side_effect=RefreshError("invalid_grant")):
+            self.assertIn("conectar Google Agenda", agenda.run({"acao":"consultar"}))
+
+
 class BookingTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()

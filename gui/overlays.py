@@ -342,15 +342,19 @@ class CustomizeOverlay(QWidget):
         # every locale. Selecting one and applying rebuilds the Live session.
         from memory.config_manager import AVAILABLE_VOICES, DEFAULT_VOICE
         lay.addSpacing(4)
-        lay.addWidget(_lbl("GEMINI LIVE VOICE", 8, color=C.TEXT_DIM,
+        kokoro = voice.startswith("kokoro:") if voice else False
+        voices = ({"kokoro:jarvis":"JARVIS", "kokoro:pm_alex":"Alex", "kokoro:pf_dora":"Dora",
+                   "kokoro:pm_santa":"Santa", "kokoro:am_michael":"Michael"} if kokoro
+                  else {name:name for name in AVAILABLE_VOICES})
+        lay.addWidget(_lbl("VOZ LOCAL • KOKORO" if kokoro else "GEMINI LIVE VOICE", 8, color=C.TEXT_DIM,
                             align=Qt.AlignmentFlag.AlignLeft))
         self._sel_voice   = (voice or DEFAULT_VOICE)
-        if self._sel_voice not in AVAILABLE_VOICES:
+        if self._sel_voice not in voices and not kokoro:
             self._sel_voice = DEFAULT_VOICE
         self._voice_btns: dict[str, QPushButton] = {}
         voice_row = QHBoxLayout(); voice_row.setSpacing(4)
-        for _v in AVAILABLE_VOICES:
-            b = QPushButton(_v)
+        for _v, label in voices.items():
+            b = QPushButton(label)
             b.setCheckable(True)
             b.setFixedHeight(28)
             b.setFont(hud_font(8, QFont.Weight.Bold))

@@ -110,13 +110,13 @@ class VoiceAlerts:
         self.pending = {}
         self.task = None
 
-    def enqueue(self, session, name):
-        self.app._loop.call_soon_threadsafe(self._add, session, name)
+    def enqueue(self, session, name, activity=False):
+        self.app._loop.call_soon_threadsafe(self._add, session, name, activity)
 
-    def _add(self, session, name):
+    def _add(self, session, name, activity=False):
         if self.app._engine is not self.engine:
             return
-        self.pending[name] = session
+        self.pending[name] = (session, activity)
         if not self.task or self.task.done():
             self.task = asyncio.create_task(self.run())
 
@@ -127,13 +127,14 @@ class VoiceAlerts:
             if self.app._startup_brief_active or self.app._is_speaking or (gen and not gen.done()):
                 continue
             with self.owner.lock:
-                names = [name for name, session in self.pending.items()
+                names = [name for name, (session, _) in self.pending.items()
                          if self.owner.session is session and self.owner.voice_enabled
                          and (not isinstance(session, Inbox) or name in session.chats)]
+                activity = any(self.pending[name][1] for name in names)
                 self.pending.clear()
             if not names or self.app._engine is not self.engine:
                 continue
-            line = "Nova mensagem no WhatsApp de " + " e ".join(names) + "."
+            line = ("Atividade no WhatsApp de " if activity else "Nova mensagem no WhatsApp de ") + " e ".join(names) + "."
             try:
                 await self.engine.speak_briefing_text(line)
             except Exception:
@@ -154,25 +155,34 @@ class Monitor:
         self.voice_enabled = True
         self.voice = None
 
-    def notify(self, session, name):
+    def notify(self, session, name, activity=False):
         if self.voice_enabled and self.voice and self.session is session:
             try:
-                self.voice.enqueue(session, name)
+                self.voice.enqueue(session, name, activity)
             except RuntimeError:
                 pass  # engine loop closed during reconnection
 
     def command(self, text, ui):
         line = " ".join(text.split()).rstrip(".!?")
+        line = re.sub(r"^(?:YOU|OU)\s+\d{1,2}:\d\d:\d\d\s+", "", line, flags=re.I)
+        # The spoken name can differ from the display name (J.A.R.V.I.S).
+        line = re.sub(r"^(?:hey\s+)?(?:j\.?a\.?r\.?v\.?i\.?s\.?|ultron)[, :]+", "", line, flags=re.I)
+        line = re.sub(r"^(?:por favor[, ]+)?(?:voc[eê] )?(?:pode |consegue )?(?=monitorar |acompanhar |monitore |acompanhe )", "", line, flags=re.I)
         toggle = re.fullmatch(r"(?:ultron[, ]+)?(ativar|ative|desativar|desative) (?:os )?avisos de voz do whatsapp",line,re.I)
         if toggle:
             self.voice_enabled = toggle[1].lower().startswith("ativ")
             ui.write_log("SYS: Avisos de voz do WhatsApp " + ("ativados." if self.voice_enabled else "desativados."))
             return True
-        line = re.sub(r"^(?:YOU|OU)\s+\d{1,2}:\d\d:\d\d\s+", "", line, flags=re.I)
+        # Whisper may join "monitore o" into "monitório". Limit corrections
+        # to chat commands so monitor hardware and terminal commands stay separate.
+        chat_context = re.search(r"\b(?:contato|grupo|conversa|whats ?app)\b", line, re.I)
+        if chat_context:
+            line = re.sub(r"^monit(?:[oó]rio|or|ora|ore|orar)[, ]+", "monitore ", line, flags=re.I)
         start = START.fullmatch(line)
         if start:
             request = re.sub(r"\bwhats app\b", "WhatsApp", start[1], flags=re.I)
-            request = re.sub(r"\b(?:em|no) modo supervisor\b", "em modo supervisionado", request, flags=re.I)
+            request = re.sub(r"(?:^|[, ]+)(?:(?:em|no) )?modo supervis(?:ora?|ionado)\b",
+                             " em modo supervisionado", request, flags=re.I).strip()
             prefix = re.match(r"^(?:em|no) modo (supervisionado|observador|autom[aá]tico)[, ]+", request, re.I)
             if prefix:
                 request = request[prefix.end():] + " em modo " + prefix[1]
@@ -180,7 +190,13 @@ class Monitor:
                 request = re.sub(r"^o ", "", request, flags=re.I)
                 if not re.search(r"\bwhatsapp\b", request, re.I):
                     request = "WhatsApp " + request
+            elif re.match(r"^(?:a )?conversa com ", request, re.I) and not re.search(r"\bwhatsapp\b",request,re.I):
+                request += " no WhatsApp"
             line = line[:start.start(1)] + request
+        if (chat_context and re.match(r"^monit\w*\b", line, re.I)
+                and (not start or not re.search(r"\bwhatsapp\b|as conversas|os contatos", line, re.I))):
+            ui.write_log("SYS: Não entendi o pedido. Diga “acompanhe a conversa com [nome] no WhatsApp em modo supervisionado”.")
+            return True
         if re.fullmatch(r"(?:ultron[, ]+)?(?:gerar novamente|tentar novamente|refazer|refaça) (?:a )?sugest[aã]o (?:do )?whatsapp",line,re.I):
             with self.lock:
                 s = self.session
@@ -242,7 +258,7 @@ class Monitor:
                 else:
                     ui.show_content("WhatsApp", self.summary or "Monitoramento desligado.")
             return True
-        reply = re.fullmatch(r"responder whatsapp[: ]+(.{1,400})", text.strip(), re.I)
+        reply = re.fullmatch(r"(?:(?:jarvis|ultron)[, ]+)?responder whatsapp[: ]+(.{1,400})", text.strip(), re.I)
         if re.fullmatch(r"(?:ultron[, ]+)?(?:usar|use) (?:a )?sugest[aã]o (?:do )?whats\s*app",line,re.I):
             with self.lock:
                 if self.session and self.session.get("revising"):
@@ -490,6 +506,7 @@ class Monitor:
                             if self.session is not s:
                                 return
                             s["ui"].write_log("SYS: WhatsApp • Atividade na conversa. Confira o WhatsApp Web.")
+                            self.notify(s, s["name"], activity=True)
                             s["ui"].show_content("WhatsApp", "Atividade detectada.\n" + self.report(s))
                         continue
                     if limited and isinstance(result, dict):
@@ -518,6 +535,8 @@ class Monitor:
                             if ai and item["text"]:
                                 s["context"].append({"contato":item["text"]})
                         if supervised and result.get("skipped"):
+                            if not items:
+                                self.notify(s, s["name"], activity=True)
                             s["ticket"] = None
                             s["suggestion"] = ""
                             reason = ("Não validei o autor." if result["skipped"] == "missing_author"

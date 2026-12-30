@@ -42,7 +42,7 @@ def _fold(text):
 
 def local_request(text):
     """Recognize simple read-only questions even when the model is offline."""
-    phrase = _fold(text).strip(" .?!")
+    phrase = " ".join(_fold(text).split()).strip(" .?!")
     if re.fullmatch(r"(?:ultron,? )?(?:conectar|conecte|vincular|vincule) (?:o )?google agenda", phrase):
         return {"acao": "conectar"}
     if re.fullmatch(r"(?:ultron,? )?(?:abra|abrir) (?:(?:a |o )?(?:minha )?)(?:google )?agenda(?: do google)?", phrase):
@@ -50,9 +50,10 @@ def local_request(text):
     if not re.fullmatch(
         r"(?:ultron,? )?(?:por favor,? )?"
         r"(?:o que (?:eu )?(?:tenho|temos|tem)(?: agendado| marcado| na agenda| de compromissos)?"
+        r"|(?:tem|temos|tenho|ha|existe) (?:algo|alguma coisa|algum compromisso) (?:na (?:minha )?agenda|agendado|marcado)"
         r"|(?:quais(?: sao)? |leia |diga |fale )?(?:(?:os )?meus compromissos|os compromissos|a minha agenda|minha agenda|a agenda))"
         r"(?: (?:para |pra |do |da |no |na |de |para o |para a |pro )?"
-        r"(?:hoje|amanha|dia|mes|semana|este mes|esse mes|esta semana|proximo mes|mes que vem|proxima semana))?"
+        r"(?:hoje|amanha|dia|mes|semana|este mes|esse mes|(?:esta |essa |nesta |nessa )semana|proximo mes|mes que vem|proxima semana|semana que vem))?"
         r"(?:,? por favor)?", phrase
     ) or not re.search(r"agenda|compromissos|marcado", phrase):
         return None
@@ -60,7 +61,7 @@ def local_request(text):
     period = "dia"
     if "semana" in phrase:
         period = "semana"
-        if "proxima" in phrase:
+        if "proxima" in phrase or "semana que vem" in phrase:
             day += timedelta(days=7)
     elif re.search(r"\bmes\b", phrase):
         period = "mes"
@@ -205,6 +206,8 @@ def run(parameters, player=None, session_memory=None):
         return _consult(parameters)
     except Exception as exc:
         print(f"[Google Agenda] {type(exc).__name__}")
+        if type(exc).__name__ == "RefreshError" and "invalid_grant" in str(exc):
+            return "A autorização do Google Agenda expirou ou foi revogada. Diga conectar Google Agenda e autorize o acesso no navegador."
         return "Não consegui acessar a agenda. Verifique a conexão e a autorização do Google."
     finally:
         _lock.release()

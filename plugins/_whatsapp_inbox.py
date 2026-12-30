@@ -88,7 +88,8 @@ class Inbox:
                         if action == "start":
                             self.ui.whatsapp_active(True)
                             if len(self.chats)>1:
-                                self.ui.write_log("SYS: WhatsApp • Lista ativa por até 30 minutos. Confira os contatos no painel.")
+                                visible = sum(e["state"] in ("ready","new") for e in data["contacts"])
+                                self.ui.write_log(f"SYS: WhatsApp • {visible} de {len(self.chats)} contatos disponíveis na lista. Confira o painel.")
                 action = "poll"
                 if self.stop.wait(4):
                     break
@@ -97,7 +98,7 @@ class Inbox:
 
     def update(self, events, redraw=False):
         states = {"ready":"Na lista", "absent":"Fora da lista visível", "ambiguous":"Nome ambíguo",
-                  "hidden":"Prévia indisponível", "new":"Nova prévia"}
+                  "hidden":"Prévia indisponível", "new":"Nova prévia", "activity":"Prévia alterada"}
         for event in events:
             name = event["name"]
             chat = self.chats.get(name)
@@ -109,12 +110,19 @@ class Inbox:
                 continue
             if state != chat["state"] or ticket != chat["ticket"]:
                 redraw = True
+            if event["state"] == "hidden" and chat["state"] not in ("Verificando",state):
+                self.owner.notify(self, name, activity=True)
+                self.ui.write_log("SYS: WhatsApp • Atividade na conversa. Prévia indisponível.")
             if len(self.chats)==1 and state != chat["state"]:
                 if event["state"] in ("absent","ambiguous","hidden"):
                     self.ui.write_log("SYS: WhatsApp • " + state + ". Aguardando uma prévia identificável na lista.")
                 elif event["state"]=="ready" and chat["state"] in ("Verificando","Fora da lista visível","Nome ambíguo","Prévia indisponível"):
                     self.ui.write_log("SYS: WhatsApp • Contato na lista. Acompanhando novas prévias não lidas.")
             chat.update(ticket=ticket, suggestion="", state=state)
+            if event["state"] == "activity":
+                chat["notice"] = "A prévia mudou sem marca de não lida. Confira o WhatsApp."
+                self.ui.write_log("SYS: WhatsApp • Atividade na conversa. Confira o painel.")
+                self.owner.notify(self, name, activity=True)
             if event["state"] == "new":
                 chat.pop("notice",None)
                 redraw = True

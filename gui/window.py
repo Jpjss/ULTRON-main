@@ -1313,6 +1313,10 @@ class MainWindow(QMainWindow):
             mode = str(get_provider_mode() or "gemini")
             engine = "GEMINI LIVE" if mode == "gemini" else f"LOCAL {mode.upper()}"
             voice = str(get_voice() or "--").upper()
+            if mode == "pipeline":
+                from memory.config_manager import get_pipeline
+                tts = get_pipeline().get("tts")
+                voice = self._kokoro_selection().split(":")[-1].upper() if tts == "kokoro" else str(tts or "--").upper()
             if mode == "gemini_ultron":
                 engine = "GEMINI + ULTRON"
                 voice = {"deep_vocal": "CHRISTOPHER",
@@ -1723,17 +1727,13 @@ class MainWindow(QMainWindow):
         self._hud_btn = _row(QPushButton())
         self._hud_btn.clicked.connect(self._toggle_hud_style)
         self._refresh_hud_btn()
+        self._island_btn = _row(QPushButton())
+        self._island_btn.clicked.connect(self._toggle_island)
+        self._style_island()
 
         w.adjustSize()
         return w
 
-        self._island_btn = _row(QPushButton())
-        self._island_btn.clicked.connect(self._toggle_island)
-        self._style_island()
-    def _warm_wake_state(self) -> None:
-        """Work out the wake-word state off the UI thread, once.
-
-        It used to be resolved when the drawer opened, and that made opening the
     def _style_island(self):
         self._island_btn.setText("◉  ILHA DINÂMICA: " + ("ON" if self._island_enabled else "OFF"))
         self._island_btn.setStyleSheet(btn_css("on" if self._island_enabled else "off"))
@@ -1748,6 +1748,10 @@ class MainWindow(QMainWindow):
         except OSError:
             self._log.append_log("SYS: Não consegui salvar a preferência da ilha dinâmica.")
 
+    def _warm_wake_state(self) -> None:
+        """Work out the wake-word state off the UI thread, once.
+
+        It used to be resolved when the drawer opened, and that made opening the
         drawer take two seconds the first time — measured at 2.10s, all of it
         `import openwakeword` dragging in onnxruntime behind it. The button
         count had nothing to do with it; the Qt thread was simply waiting on an
@@ -2677,7 +2681,15 @@ class MainWindow(QMainWindow):
         self._brief_btn.setText("☀  MORNING BRIEF: ON" if enabled else "☀  MORNING BRIEF: OFF")
         self._brief_btn.setStyleSheet(btn_css("on" if enabled else "off"))
 
+    @staticmethod
+    def _kokoro_selection():
+        from memory.config_manager import get_provider_config
+        from core.ultron_voice import load_config
+        return "kokoro:" + (get_provider_config("kokoro").get("kokoro_voice") or load_config()["kokoro_voice"])
+
     def _open_customize(self):
+        from memory.config_manager import get_pipeline, get_provider_mode
+        local_voice = get_provider_mode() == "pipeline" and get_pipeline().get("tts") == "kokoro"
         cfg = _read_full_config()
         if self._customize_overlay:
             self._customize_overlay.hide()
@@ -2686,7 +2698,7 @@ class MainWindow(QMainWindow):
             cfg.get("assistant_name", "ULTRON") or "ULTRON",
             cfg.get("user_name", ""),
             cfg.get("ui_color", "") or DEFAULT_UI_COLOR,
-            cfg.get("voice_name", ""),
+            self._kokoro_selection() if local_voice else cfg.get("voice_name", ""),
             parent=cw,
         )
         ow, oh = CustomizeOverlay._OW, CustomizeOverlay._OH
@@ -2729,7 +2741,13 @@ class MainWindow(QMainWindow):
         # Voice change → persist and, if it actually changed, rebuild the Live
         # session so the new voice takes effect (it's fixed at connect time).
         voice_changed = False
-        if voice:
+        if voice and voice.startswith("kokoro:"):
+            from memory.config_manager import save_provider_config
+            if voice != self._kokoro_selection():
+                save_provider_config("kokoro", {"kokoro_voice": voice.split(":",1)[1]})
+                voice_changed = True
+                self._refresh_identity_rows()
+        elif voice:
             from memory.config_manager import get_voice, save_voice
             if voice != get_voice():
                 save_voice(voice)
@@ -2824,13 +2842,23 @@ class MainWindow(QMainWindow):
     # ── Irreversible-action confirmation ─────────────────────────────────────
 
     def _show_confirm_banner(self, title: str, detail: str):
+        from core import confirm
+        pending = confirm.current()
+        if not pending or pending.title != title:
+            return
         self._hide_confirm_banner()
         ov = ConfirmBanner(title, detail, parent=self.centralWidget())
         ov.answered.connect(lambda accepted: self._on_confirm_answered(accepted, pending))
         self._centre_overlay(ov)
         self._confirm_overlay = ov
+        self._island.show_confirmation(pending)
+        QTimer.singleShot(int(confirm.TIMEOUT_SECONDS*1000)+100, lambda: confirm.resolve(False,expected=pending))
+        if pending.key in confirm.WHATSAPP_KEYS and self.on_confirmation_visible:
+            self.on_confirmation_visible(pending)
 
     def _hide_confirm_banner(self):
+        if self._island:
+            self._island.clear_confirmation()
         ov = getattr(self, "_confirm_overlay", None)
         if ov is not None:
             ov.hide()
@@ -2841,23 +2869,13 @@ class MainWindow(QMainWindow):
         # Tear the banner down first: core.confirm.resolve() may be about to
         # shut the machine down, and a live widget mid-callback is not where you
         # want to be when that happens.
-        from core import confirm
-        pending = confirm.current()
-        if not pending or pending.title != title:
-            return
         try:
             from core.confirm import resolve
             resolve(bool(accepted),expected=pending)
         except Exception as e:
             self._log.append_log(f"ERR: Confirmation failed — {e}")
-        self._island.show_confirmation(pending)
-        QTimer.singleShot(int(confirm.TIMEOUT_SECONDS*1000)+100, lambda: confirm.resolve(False,expected=pending))
-        if pending.key in confirm.WHATSAPP_KEYS and self.on_confirmation_visible:
-            self.on_confirmation_visible(pending)
 
     def _open_plugin_manager(self):
-        if self._island:
-            self._island.clear_confirmation()
         plugins = self.get_plugins() if self.get_plugins else []
         cw = self.centralWidget()
         ov = PluginManagerOverlay(plugins, parent=cw)
@@ -3034,6 +3052,8 @@ class MainWindow(QMainWindow):
             threading.Thread(target=self.on_text_command, args=(txt,), daemon=True).start()
 
     def _apply_state(self, state: str):
+        if self._island is not None:
+            self._island.set_state(state)
         self.hud.state    = state
         self.hud.speaking = (state == "SPEAKING")
         if hasattr(self, "_state_chip"):
@@ -3052,8 +3072,6 @@ class MainWindow(QMainWindow):
                     or str(providers.get("mode") or "").lower() == "pipeline")
 
     def _show_setup(self):
-        if self._island is not None:
-            self._island.set_state(state)
         ov = SetupOverlay(self.centralWidget())
         cw = self.centralWidget()
         ow, oh = 460, 440
@@ -3084,6 +3102,8 @@ class MainWindow(QMainWindow):
         if not key:
             QTimer.singleShot(400, self._open_providers)
         self._ready = True
+        if self._island_enabled and self._island is not None:
+            self._island.show()
         if self._overlay:
             self._overlay.hide()
             self._overlay = None
@@ -3092,5 +3112,3 @@ class MainWindow(QMainWindow):
         self._log.append_log(f"SYS: Initialised. OS={os_name.upper()}. {self._assistant_name} online.")
 
 
-        if self._island_enabled and self._island is not None:
-            self._island.show()

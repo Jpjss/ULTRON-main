@@ -37,12 +37,34 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
 
 
 class WatchTests(unittest.TestCase):
+    def test_whisper_contact_and_trailing_mode(self):
+        monitor = wa.Monitor()
+        ui = Mock()
+        with patch.object(wa.confirm, "pending_title", return_value=""), patch.object(
+                wa.confirm, "request") as gate, patch.object(monitor, "begin") as begin:
+            for line in ("Ultron, Monitório Contato Amor, Modo Supervisor",
+                         "Jarvis, monitore o contato Amor, modo supervisionado.",
+                         "Monitor em modo supervisor o contato Amor"):
+                gate.reset_mock()
+                self.assertTrue(monitor.command(line, ui))
+                gate.assert_called_once()
+                begin.assert_not_called()
+                gate.call_args.args[-1]()
+                self.assertEqual(begin.call_args.args[1:], ("Amor",False,False,0,"supervisionado"))
+                begin.reset_mock()
+            gate.reset_mock()
+            self.assertTrue(monitor.command("Monitório com contato em modo supervisor",ui))
+            gate.assert_not_called()
+            self.assertFalse(monitor.command("Monitor do computador",ui))
+
     def test_supervisor_without_whatsapp_routes_to_confirmation(self):
         monitor = wa.Monitor()
         ui = Mock()
         with patch.object(wa.confirm, "pending_title", return_value=""), patch.object(
                 wa.confirm, "request") as gate, patch.object(monitor, "begin") as begin:
             for line in ("Ultron monitore em modo supervisor o contato amor",
+                         "Jarvis, monitore em modo supervisor o contato amor",
+                         "J.A.R.V.I.S., acompanhe a conversa com amor em modo supervisionado",
                          "Ultron, monitore o contato amor em modo supervisor.",
                          "Monitore no modo supervisionado o contato amor no Whats App"):
                 self.assertTrue(monitor.command(line, ui))
