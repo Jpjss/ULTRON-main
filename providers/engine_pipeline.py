@@ -563,6 +563,37 @@ class PipelineEngine:
             return False
         from memory.config_manager import get_plugin_enabled
         tools = self.tool_names()
+        player = getattr(self, "camera_player", None)
+        if player and self._history[-1].get("role") == "user":
+            from core.camera_question import matches, describe
+            if matches(content):
+                frame = player.current_camera_frame()
+                answer = (await asyncio.to_thread(describe, frame, content) if frame else
+                          "Não tenho uma imagem atual da webcam. Abra a webcam e repita a pergunta.")
+                self._history.append({"role": "assistant", "content": answer})
+                await self.speak_briefing_text(answer)
+                return True
+        camera = re.fullmatch(
+            r"(?:ultron[, ]+|jarvis[, ]+)?(?:por favor[, ]+)?(?:pode )?"
+            r"(abrir|abra|abre|ligue|liga|feche|fecha|fechar|desligue|desliga) "
+            r"(?:(?:a|minha|a minha) )?(?:web ?cam|c[âa]mera)(?:,? por favor)?[.!?]*",
+            " ".join(content.casefold().split()))
+        if player and camera and self._history[-1].get("role") == "user":
+            if camera[1].startswith(("fe", "des")):
+                player.stop_camera_stream()
+                answer = "Solicitei o fechamento da webcam."
+            else:
+                from actions.screen_processor import camera_options
+                answer = "Não consegui abrir a webcam. Verifique se outro aplicativo está usando a câmera."
+                try:
+                    options = await asyncio.to_thread(camera_options)
+                    if await asyncio.to_thread(player.start_camera_stream, *options[0], wait_for_frame=True):
+                        answer = "Webcam aberta no painel."
+                except Exception as exc:
+                    self._log(f"Webcam: {exc}")
+            self._history.append({"role": "assistant", "content": answer})
+            await self.speak_briefing_text(answer)
+            return True
         if re.fullmatch(r"\s*(?:mas )?(?:voc[eê] )?(?:encontrou|envontrou|achou|localizou) o grupo[?!. ]*", content, re.I):
             previous = self._history[-2] if len(self._history) > 1 else {}
             result = getattr(self, "_last_whatsapp_check", None)
@@ -664,6 +695,20 @@ class PipelineEngine:
         thinking = _ReasoningFilter()
         pending = ""            # visible text not yet a whole sentence
         try:
+            player = getattr(self, "camera_player", None)
+            if player and hasattr(player, "set_sentinel") and inputs:
+                from core.sentinel import command
+                entry = inputs[-1]
+                text = entry.get("content")
+                mode = command(text) if entry.get("role") == "user" and isinstance(text, str) else None
+                if mode is not None or player.sentinel_active() is True:
+                    del self._history[-len(inputs):]
+                    if mode is not None:
+                        answer = await asyncio.to_thread(player.set_sentinel, mode)
+                        await self.speak_briefing_text(answer)
+                    else:
+                        await self._emit(Msg.turn_end())
+                    return
             if inputs and await self._vscode_request(inputs):
                 return
             if inputs and await self._whatsapp_check(inputs):

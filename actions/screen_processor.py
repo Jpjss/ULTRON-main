@@ -162,11 +162,16 @@ def _capture_camera(source="auto", *, with_device=False):
         try:
             if not cap.isOpened():
                 continue
+            frame = None
             for _ in range(10):
-                ret, frame = cap.read()
-                if ret and frame is not None:
+                ret, candidate = cap.read()
+                if not ret or candidate is None:
+                    continue
+                frame = candidate
+                # Some webcams return black frames until auto-exposure settles.
+                if frame[::16, ::16].mean() >= 3:
                     break
-            if not ret or frame is None:
+            if frame is None:
                 continue
             image = _encode_camera(frame)
             return (*image, index, backend) if with_device else image

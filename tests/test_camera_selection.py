@@ -1,4 +1,5 @@
 import unittest
+import numpy as np
 from types import SimpleNamespace
 from unittest.mock import patch, Mock
 from actions import screen_processor as vision
@@ -25,9 +26,11 @@ class CameraTests(unittest.TestCase):
     def test_retry_same_device(self):
         first, second = Mock(), Mock()
         first.isOpened.return_value = False
-        second.read.return_value = True, object()
+        dark = np.zeros((32, 32, 3), dtype=np.uint8)
+        second.read.side_effect = [(True, dark), (True, dark + 100)]
         with patch.object(vision.cv2, "VideoCapture", side_effect=[first, second]), patch.object(
                 vision, "_encode_camera", return_value=(b"img", "image/jpeg")):
             self.assertEqual(vision._capture_camera("usb", with_device=True)[2:], (1, vision.cv2.CAP_MSMF))
         first.release.assert_called_once()
+        self.assertEqual(second.read.call_count, 2)
         second.release.assert_called_once()

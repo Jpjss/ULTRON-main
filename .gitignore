@@ -54,6 +54,7 @@ screenshots/
 /config/api_keys.json
 /memory/routines.json
 /memory/tasks/
+/memory/sentinela/
 /config/whatsapp_web/
 /config/whatsapp_extension/
 /config/credentials.json

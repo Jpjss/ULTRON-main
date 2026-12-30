@@ -3,6 +3,10 @@ import subprocess as _subprocess
 import os as _os
 import sys as _sys
 
+if __name__ == "__main__" and _sys.stderr is None:
+    _log_path = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "ultron.log")
+    _sys.stdout = _sys.stderr = open(_log_path, "w", encoding="utf-8", buffering=1)
+
 _voice_cache = _os.path.join(_sys.prefix, "hf")
 if _os.path.isdir(_voice_cache):
     _os.environ.setdefault("HF_HOME", _voice_cache)
@@ -2287,19 +2291,39 @@ class UltronLive:
         if _spk_dev is not None:
             print(f"[ULTRON] 🔊 Output device: {_spk_name}")
 
-        def _open_spk(dev):
+        def _open_spk(dev, **options):
             st = sd.RawOutputStream(
                 samplerate=RECEIVE_SAMPLE_RATE,
                 channels=CHANNELS,
                 dtype="int16",
                 blocksize=CHUNK_SIZE,
                 device=dev,
+                **options,
             )
-            st.start()
+            try:
+                st.start()
+            except Exception:
+                st.close()
+                raise
             return st
 
+        def _default_spk():
+            # MME can open successfully and fail only on the first write.
+            # Let Windows convert the 24 kHz mono stream to the endpoint mix.
+            if sys.platform == "win32":
+                try:
+                    for api in sd.query_hostapis():
+                        if api["name"] == "Windows WASAPI" and api["default_output_device"] >= 0:
+                            output = _open_spk(api["default_output_device"],
+                                               extra_settings=sd.WasapiSettings(auto_convert=True))
+                            print("[ULTRON] Output: Windows WASAPI")
+                            return output
+                except (sd.PortAudioError, ValueError, TypeError, AttributeError) as exc:
+                    print(f"[ULTRON] WASAPI unavailable: {exc}. Using PortAudio default.")
+            return _open_spk(None)
+
         try:
-            stream = _open_spk(_spk_dev)
+            stream = _default_spk() if _spk_dev is None else _open_spk(_spk_dev)
         except Exception as _e:
             # A chosen output that the host API accepts by name but refuses to
             # open (exclusive mode, wrong sample rate, device asleep) must not
@@ -2308,7 +2332,7 @@ class UltronLive:
                 raise
             print(f"[ULTRON] ⚠️  Output device '{_spk_name}' failed: {_e} — using default")
             self.ui.write_log(f"SYS: Speaker '{_spk_name}' unavailable — using system default.")
-            stream = _open_spk(None)
+            stream = _default_spk()
 
         # Ask the device how far behind the speakers actually are, rather than
         # assuming. This is what the echo tail is sized from, so a machine with a
@@ -3084,6 +3108,7 @@ class UltronLive:
                 loop.call_soon_threadsafe(announce)
 
         engine.terminal_notify = terminal_notify
+        engine.camera_player = self.ui
         from plugins._whatsapp_watch import monitor, VoiceAlerts
         alerts = VoiceAlerts(monitor, self, engine)
         monitor.voice = alerts

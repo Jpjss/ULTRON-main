@@ -104,7 +104,8 @@ class UltronUI:
         self._app.setStyle("Fusion")
         self._win = MainWindow(face_path)
         self.root = _RootShim(self._app)
-        self._win.show()
+        if not self._win._island.isVisible():
+            self._win.show()
 
     @property
     def muted(self) -> bool:
@@ -364,9 +365,26 @@ class UltronUI:
         except Exception:
             return {}
 
-    def start_camera_stream(self, index=0, backend=0) -> None:
+    def start_camera_stream(self, index=0, backend=0, *, wait_for_frame=False):
         """Thread-safe: start live camera feed in the full HUD area."""
-        self._win.start_camera_stream(index, backend)
+        return self._win.start_camera_stream(index, backend, wait_for_frame=wait_for_frame)
+
+    def sentinel_active(self):
+        return self._win.sentinel.session is not None
+
+    def set_sentinel(self, enabled):
+        from concurrent.futures import Future
+        result = Future()
+        self._win._sentinel_sig.emit(enabled, result)
+        try:
+            return result.result(timeout=10)
+        except Exception as exc:
+            result.cancel()
+            print(f"[Sentinela] {exc!r}")
+            return "Não consegui confirmar a mudança do modo sentinela."
+
+    def current_camera_frame(self):
+        return self._win.current_camera_frame()
 
     def stop_camera_stream(self) -> None:
         """Thread-safe: stop the live camera feed."""

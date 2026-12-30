@@ -103,6 +103,7 @@ class MainWindow(QMainWindow):
     _codejob_sig    = pyqtSignal(object)     # dev_agent job state — live coding panel
     _reconfig_sig   = pyqtSignal()           # trigger setup overlay from any thread
     _camera_sig     = pyqtSignal(bytes)      # show camera frame preview (small overlay)
+    _sentinel_sig = pyqtSignal(bool, object)
     _cam_stream_sig = pyqtSignal(bool)       # True=start live stream, False=stop
     _cam_frame_sig  = pyqtSignal(bytes)      # live camera frame → HUD area
     _video_open_sig  = pyqtSignal(str, str, bool, str)  # video, title, muted, audio
@@ -425,6 +426,7 @@ class MainWindow(QMainWindow):
         self._quiz_hide_sig.connect(self._hide_quiz)
         self._review_sig.connect(self._show_review)
         self._cam_stop = threading.Event()
+        self._latest_camera_frame = None
 
         # Camera preview overlay (child of central widget, positioned in resizeEvent)
         self._cam_preview = _CameraPreview(self.centralWidget())
@@ -447,8 +449,18 @@ class MainWindow(QMainWindow):
         sc_intr.activated.connect(self._do_interrupt)
         from gui.island import Island
         self._island = Island(self)
+        from gui.sentinel import Sentinel
+        self.sentinel = Sentinel(self)
+        self._sentinel_sig.connect(self._toggle_sentinel)
         if self._island_enabled and self._ready:
             self._island.show()
+
+    def _toggle_sentinel(self, enabled, result):
+        if result.set_running_or_notify_cancel():
+            try:
+                result.set_result(self.sentinel.toggle(enabled))
+            except Exception as exc:
+                result.set_exception(exc)
 
     def _show_camera_frame(self, img_bytes: bytes):
         """Slot — display camera preview overlay (main thread)."""
@@ -465,6 +477,10 @@ class MainWindow(QMainWindow):
     # --- Live camera stream in HUD area ------------------------------------
     def _on_cam_stream(self, start: bool) -> None:
         if start:
+            if self._cam_stop.is_set():
+                return
+            if not self.isVisible() or self.isMinimized():
+                self._island.restore(conversations=False)
             self._hud_cam_stack.setCurrentIndex(1)
         else:
             self._hud_cam_stack.setCurrentIndex(0)
@@ -482,14 +498,18 @@ class MainWindow(QMainWindow):
                               Qt.TransformationMode.SmoothTransformation)
                 )
 
-    def start_camera_stream(self, index=0, backend=0) -> None:
+    def start_camera_stream(self, index=0, backend=0, *, wait_for_frame=False):
         self._cam_stop.set()
-        self._cam_stop = threading.Event()
-        self._cam_stream_sig.emit(True)
-        threading.Thread(target=self._cam_loop, args=(index, backend, self._cam_stop),
+        stop = self._cam_stop = threading.Event()
+        ready = threading.Event()
+        threading.Thread(target=self._cam_loop, args=(index, backend, stop, ready),
                          daemon=True, name="cam-stream").start()
+        if wait_for_frame:
+            if not ready.wait(8):
+                stop.set()
+            return not stop.is_set()
 
-    def _cam_loop(self, index, backend, stop) -> None:
+    def _cam_loop(self, index, backend, stop, ready) -> None:
         cap = None
         try:
             import cv2
@@ -503,16 +523,34 @@ class MainWindow(QMainWindow):
                 ret, frame = cap.read()
                 if not ret or frame is None:
                     break
-                _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 65])
+                ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 65])
+                if not ok:
+                    continue
                 if not stop.is_set():
-                    self._cam_frame_sig.emit(buf.tobytes())
+                    if not ready.is_set():
+                        self._cam_stream_sig.emit(True)
+                    jpeg = buf.tobytes()
+                    self._latest_camera_frame = (stop, time.monotonic(), jpeg)
+                    self._cam_frame_sig.emit(jpeg)
+                    ready.set()
         except Exception as e:
             print(f"[Camera] Stream error: {e}")
         finally:
+            stop.set()
+            ready.set()
             if cap is not None:
                 cap.release()
             if stop is self._cam_stop:
+                self._latest_camera_frame = None
                 self._cam_stream_sig.emit(False)
+
+    def current_camera_frame(self):
+        snapshot = self._latest_camera_frame
+        if snapshot:
+            stop, timestamp, jpeg = snapshot
+            if stop is self._cam_stop and not stop.is_set() and time.monotonic() - timestamp < 2:
+                return jpeg
+        return None
 
     def stop_camera_stream(self) -> None:
         self._cam_stop.set()
@@ -1741,6 +1779,8 @@ class MainWindow(QMainWindow):
     def _toggle_island(self):
         from memory.config_manager import update_config
         self._island_enabled = not self._island_enabled
+        if not self._island_enabled and not self.isVisible():
+            self._island.restore(conversations=False)
         self._island.setVisible(self._island_enabled)
         self._style_island()
         try:
