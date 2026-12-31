@@ -52,6 +52,7 @@ def _empty_memory() -> dict:
         "relationships": {},
         "wishes":        {},
         "notes":         {},
+        "appointments":  {},
     }
 
 def load_memory() -> dict:
@@ -156,9 +157,38 @@ def _recursive_update(target: dict, updates: dict) -> bool:
     return changed
 
 
+CONTEXTS = {"identity":"Perfil", "preferences":"Preferências", "appointments":"Compromissos",
+            "projects":"Projetos", "relationships":"Pessoas", "wishes":"Planos", "notes":"Lembranças"}
+
+
+def context_of(category, key, value):
+    if category != "notes":
+        return category
+    text = (str(key).replace("_", " ") + " " + str(value or "")).casefold()
+    if re.search(r"\b(prefiro|prefere|gosto de|favorit[ao]s?|prefers?|favorite|preference)\b", text):
+        return "preferences"
+    if re.search(r"\b(reunião|reuniao|consulta|prazo|agendado|compromisso|meeting|appointment|deadline)\b", text):
+        return "appointments"
+    if re.search(r"\b(projeto|project|repositório|repository)\b", text):
+        return "projects"
+    return category
+
+
+def contextualize(update):
+    if not isinstance(update.get("notes"), dict):
+        return update
+    result = {k: dict(v) if isinstance(v, dict) else v for k, v in update.items()}
+    for key, item in update["notes"].items():
+        category = context_of("notes", key, _entry_value(item))
+        if category != "notes" and isinstance(result.setdefault(category, {}), dict) and key not in result[category]:
+            result[category][key] = result["notes"].pop(key)
+    return result
+
+
 def update_memory(memory_update: dict) -> dict:
     if not isinstance(memory_update, dict) or not memory_update:
         return load_memory()
+    memory_update = contextualize(memory_update)
     memory = load_memory()
     if _recursive_update(memory, memory_update):
         save_memory(memory)
@@ -180,6 +210,7 @@ def _pretty(key: str) -> str:
 # Identity is always in the prompt; these categories compete for the remaining
 # budget by recency.
 _CATEGORY_LABELS = {
+    "appointments":  "Appointments and deadlines (notes, not calendar bookings)",
     "preferences":   "Preferences",
     "projects":      "Active projects / goals",
     "relationships": "People in their life",
@@ -363,7 +394,10 @@ def search_memory(query: str, limit: int = 8) -> str:
             val = _entry_value(entry)
             if not val:
                 continue
+            context = context_of(cat, key, val)
             s = _score(words, cat, key, val) if words else 1
+            if CONTEXTS.get(context, "").casefold() in words:
+                s += 5
             if s > 0:
                 rows.append((s, cat, key, val))
 
@@ -394,6 +428,7 @@ def all_entries_for_ui() -> list[dict]:
                 continue
             rows.append({
                 "category": cat,
+                "context": CONTEXTS.get(context_of(cat, key, val), cat),
                 "key":      key,
                 "value":    val,
                 "updated":  (entry.get("updated", "") if isinstance(entry, dict) else ""),
@@ -402,9 +437,10 @@ def all_entries_for_ui() -> list[dict]:
     return rows
 
 def remember(key: str, value: str, category: str = "notes") -> str:
-    valid = {"identity", "preferences", "projects", "relationships", "wishes", "notes"}
+    valid = {"identity", *_CATEGORY_LABELS}
     if category not in valid:
         category = "notes"
+    category = context_of(category, key, value)
     update_memory({category: {key: {"value": value}}})
     return f"Remembered: {category}/{key} = {value}"
 

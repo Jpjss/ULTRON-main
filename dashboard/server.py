@@ -919,6 +919,8 @@ class DashboardServer:
 
         from dashboard.sentinel_api import install
         install(app, self, _auth, STATIC_DIR)
+        from dashboard import desktop
+        desktop.install(app, self)
 
         @app.get("/manifest.webmanifest")
         async def manifest():
@@ -1071,6 +1073,7 @@ class DashboardServer:
             count = len(self._device_sessions)
             live  = len(self._tokens) - (1 if mine in self._tokens else 0)
             self._device_sessions.clear()
+            desktop.revoke()
             await asyncio.to_thread(self.push.clear)
             keep = self._tokens.get(mine)
             self._tokens.clear()

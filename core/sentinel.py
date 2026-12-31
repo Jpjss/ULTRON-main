@@ -5,6 +5,8 @@ from datetime import datetime
 from pathlib import Path
 
 DIRECTORY = Path(__file__).resolve().parents[1] / "memory" / "sentinela"
+LABELS = {"owner": "Perfil cadastrado provável", "unknown": "Rosto não reconhecido",
+          "multiple": "Vários rostos", "unverified": "Rosto sem comparação"}
 
 
 def command(text):
@@ -55,11 +57,16 @@ class Session:
         self.lock = threading.Lock()
         self.active = True
         self.attempts = self.photos = self.errors = 0
+        self.last_match = "unverified"
+        self.owner_count = 0
 
     def check(self, live=None):
         stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
         try:
             data = portrait(live) if live else portrait()
+            if data:
+                from core.owner_face import classify
+                match = classify(data)
             with self.lock:
                 if self.active:
                     DIRECTORY.mkdir(parents=True, exist_ok=True)
@@ -68,6 +75,9 @@ class Session:
                         temp.write_bytes(data)
                         temp.replace(DIRECTORY / (stamp + ".jpg"))
                         self.photos += 1
+                        self.last_match = match
+                        self.owner_count += int(match == "owner")
+                        (DIRECTORY / (stamp + ".match")).write_text(match, encoding="ascii")
                     else:
                         (DIRECTORY / (stamp + ".activity")).touch()
         except Exception as exc:
@@ -88,7 +98,7 @@ class Session:
                 return "Nenhuma interação detectada."
             result = "Houve atividade no computador. "
             if self.photos:
-                result += f"Possível intrusão. Fotos com rosto detectado: {self.photos}."
+                result += f"Fotos com rosto: {self.photos}. Compatíveis com o perfil: {self.owner_count}."
             else:
                 result += "Nenhuma foto salva."
             if self.errors:

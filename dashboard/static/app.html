@@ -191,9 +191,33 @@
     <button onclick="control('volume_up')">+ 5%</button>
     <p><button id="guard" disabled>Sentinela</button></p>
     <button class="guard-panel" onclick="openSentinel()">Câmera e ocorrências</button>
+    <button class="guard-panel" id="shareScreen">Tela e controle</button>
     <button id="handoff" onclick="doMic();pcDialog.close()">Conversar pelo celular</button>
     <p id="pcResult" aria-live="polite"></p>
     <button onclick="restartPanel(true)">Reabrir sessão</button>
+  </dialog>
+  <style>
+    #desktop{margin:auto;background:#101320;color:white;border:1px solid #45495f;border-radius:16px;width:96vw;padding:12px;max-height:94dvh;overflow:auto}
+    #desktop::backdrop{background:#050612ec}
+    #desktop :is(button,input,select){font-size:16px;padding:10px;color:white;background:#202538;border:1px solid #565b70;border-radius:10px;margin:3px 0}
+    #desktop input{width:65%}
+    #desktop canvas{display:block;max-width:100%;max-height:66dvh;margin:8px auto;touch-action:manipulation;-webkit-user-select:none;-webkit-touch-callout:none}
+    #desktop small{display:block;color:#b6c4de;font-variant-numeric:tabular-nums;font-size:12px}
+    #desktop output{font-size:14px}
+  </style>
+  <dialog id="desktop">
+    <button id="endScreen">Encerrar</button> <button id="retryScreen">Reconectar</button> <output></output>
+    <small aria-live="off"></small>
+    <select hidden id="desktopMonitor" aria-label="Monitor do PC"></select>
+    <canvas width="0" height="0" aria-label="Tela do PC"></canvas>
+    <div hidden>
+      <button type="button" id="showPcDesktop">Mostrar área de trabalho</button>
+      <select aria-label="Ação ao tocar"><option value="click">Clique</option><option value="double">Duplo</option><option value="right">Direito</option><option value="move">Mover</option></select>
+      <button data-scroll="3">Rolar ↑</button> <button data-scroll="-3">Rolar ↓</button>
+      <form><input placeholder="Texto para o PC" maxlength="256" autocomplete="off"><button>Digitar</button></form>
+      <button data-key="enter">Enter</button> <button data-key="backspace">Apagar</button>
+      <button data-key="tab">Tab</button> <button data-key="esc">Esc</button>
+    </div>
   </dialog>
   <dialog id="sentinel">
     <section><h3>Sentinela</h3><button onclick="this.closest('dialog').close()">Fechar</button></section>
@@ -217,6 +241,7 @@
   </footer>
 
   <script src="/sentinel.js" defer></script>
+  <script src="/desktop.js?v=9" defer></script>
   <script>
     // ── Auth — bearer token ───────────────────────────────────────────────────
     const _authToken  = sessionStorage.getItem('jarvis_token');
@@ -399,6 +424,7 @@
       }
     }
     function restartPanel(manual = false) {
+      if (!manual && document.getElementById('desktop').open) return;
       if (manual && pcDialog.open) pcDialog.close();
       if (canSwitch) return tryAlternate(manual);
       if (document.hidden || restarting || sending) return;

@@ -4,7 +4,7 @@ import time
 from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtWidgets import QApplication, QLabel, QLineEdit, QVBoxLayout, QWidget
 
-from core.sentinel import Session, command
+from core.sentinel import Session, command, LABELS
 from gui.hud import HudCanvas
 from gui.style import hud_font
 from gui.theme import C
@@ -93,13 +93,14 @@ class Sentinel:
         photos, errors = session.photos, session.errors
         session.check(self.host.current_camera_frame())
         if self.notify and session.active:
-            detail = ("Rosto detectado. Foto salva no PC." if session.photos > photos else
+            detail = (LABELS[session.last_match] + ". Foto salva no PC." if session.photos > photos else
                       "Falha na câmera ou na gravação." if session.errors > errors else
                       "Nenhum rosto detectado.")
             self.notify("Atividade no PC. " + detail)
 
     def toggle(self, enabled):
         if enabled and not self.session:
+            self.host.desktop_access.cancel()
             self.host.stop_camera_stream()
             self.next_check = time.monotonic() + 3
             self.session = Session()

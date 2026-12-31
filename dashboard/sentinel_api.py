@@ -26,8 +26,15 @@ def incidents(before):
             stamp = datetime.strptime(path.stem, STAMP)
         except ValueError:
             continue
+        label = None
+        marker = path.with_suffix(".match")
+        if path.suffix == ".jpg" and marker.is_file() and not marker.is_symlink():
+            try:
+                label = sentinel.LABELS.get(marker.read_text(encoding="ascii"))
+            except (OSError, UnicodeError):
+                pass
         results.append(dict(id=path.stem, time=stamp.strftime("%d/%m/%Y · %H:%M:%S"),
-                            kind=path.suffix[1:]))
+                            kind=path.suffix[1:], label=label))
         if len(results) == 31:
             break
     return {"items": results[:30], "more": len(results) > 30}

@@ -1183,6 +1183,18 @@ class MemoryOverlay(_HudOverlay):
         self._lay.addWidget(sep)
 
         rows = all_entries_for_ui()
+        from PyQt6.QtWidgets import QComboBox
+        contexts = QComboBox()
+        contexts.setFont(hud_font(9))
+        contexts.addItem("Todos os contextos")
+        contexts.addItems(sorted({r["context"] for r in rows}))
+        contexts.setStyleSheet(f"background:{C.BG}; color:{C.TEXT}; padding:4px")
+        self._lay.addWidget(contexts)
+        groups = []
+        def filter_context(index):
+            for item, label in groups:
+                item.setVisible(index == 0 or label == contexts.currentText())
+        contexts.currentIndexChanged.connect(filter_context)
 
         chats = QPushButton("Histórico de conversas")
         chats.setFont(hud_font(9))
@@ -1223,7 +1235,7 @@ class MemoryOverlay(_HudOverlay):
                 txt.setStyleSheet(f"color: {C.TEXT}; background: transparent;")
                 line.addWidget(txt, 1)
 
-                meta = QLabel(f"{r['category'][:4]} · {r['updated'] or '—'}")
+                meta = QLabel(f"{r['context']} · {r['updated'] or '—'}")
                 meta.setFont(hud_font(7))
                 meta.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
                 line.addWidget(meta)
@@ -1244,6 +1256,7 @@ class MemoryOverlay(_HudOverlay):
 
                 holder = QWidget()
                 holder.setLayout(line)
+                groups.append((holder, r["context"]))
                 ilay.addWidget(holder)
 
             ilay.addStretch()

@@ -104,6 +104,7 @@ class MainWindow(QMainWindow):
     _reconfig_sig   = pyqtSignal()           # trigger setup overlay from any thread
     _camera_sig     = pyqtSignal(bytes)      # show camera frame preview (small overlay)
     _sentinel_sig = pyqtSignal(bool, object)
+    _desktop_sig = pyqtSignal(object, object)
     _remote_camera_sig = pyqtSignal(object, object)
     _cam_stream_sig = pyqtSignal(bool)       # True=start live stream, False=stop
     _cam_frame_sig  = pyqtSignal(bytes)      # live camera frame → HUD area
@@ -452,6 +453,11 @@ class MainWindow(QMainWindow):
         self._island = Island(self)
         from gui.sentinel import Sentinel
         self.sentinel = Sentinel(self)
+        from gui.desktop_access import DesktopAccess
+        self.desktop_access = DesktopAccess(self)
+        from gui.sentinel_settings import Automations
+        self.automations = Automations(self)
+        self._desktop_sig.connect(self.desktop_access.request)
         self._sentinel_sig.connect(self._toggle_sentinel)
         self._remote_camera_sig.connect(self._remote_camera_notice)
         self._remote_notice = None
@@ -1737,6 +1743,7 @@ class MainWindow(QMainWindow):
         _btn("◉  REMOTE CONTROL", self._open_remote, self._BTN_PRI)
         _btn("⊞  CREATE DESKTOP SHORTCUT", self._create_desktop_shortcut)
         self._autostart_btn = _btn("◉  AUTO-START: OFF", self._toggle_autostart)
+        _btn("SENTINELA E ROTINAS", self._sentinel_settings)
         _btn("⚙  CUSTOMISE ASSISTANT", self._open_customize)
         _btn("🎧  AUDIO DEVICES", self._open_audio_devices)
         _btn("🧠  MEMORY", self._open_memory_panel)
@@ -2452,6 +2459,17 @@ class MainWindow(QMainWindow):
         self._log.append_log(f"SYS: Remote key generated — manual: {manual or url}")
 
     # ── Auto-start ──────────────────────────────────────────────────────────────
+
+    def _sentinel_settings(self):
+        if self.desktop_access.stop or self.sentinel.session:
+            self._log_sig.emit("SYS: Encerre o compartilhamento e o Sentinela primeiro.")
+            return
+        from gui.sentinel_settings import Settings
+        self._close_setup()
+        if not hasattr(self, "_guard_settings"):
+            self._guard_settings = Settings(self)
+        self._guard_settings.show()
+        self._guard_settings.raise_()
 
     def _check_autostart(self) -> bool:
         """Returns True if auto-start is currently registered on this OS."""

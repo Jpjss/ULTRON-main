@@ -385,6 +385,9 @@ class UltronUI:
             print(f"[Sentinela] {exc!r}")
             return "Não consegui confirmar a mudança do modo sentinela."
 
+    def desktop_permission(self, stop, permission):
+        self._win._desktop_sig.emit(stop, permission)
+
     def remote_camera_notice(self, stop, ready):
         self._win._remote_camera_sig.emit(stop, ready)
 

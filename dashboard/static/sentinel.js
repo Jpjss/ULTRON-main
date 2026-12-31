@@ -29,7 +29,7 @@
         const time = document.createElement('time');
         time.textContent = item.time;
         const text = document.createElement('p');
-        text.textContent = {jpg:'Rosto detectado',activity:'Atividade sem rosto detectado',error:'Falha de captura ou gravação'}[item.kind];
+        text.textContent = item.label || {jpg:'Rosto detectado',activity:'Atividade sem rosto detectado',error:'Falha de captura ou gravação'}[item.kind];
         card.append(time,text);
         list.append(card);
         if (item.kind !== 'jpg') continue;
