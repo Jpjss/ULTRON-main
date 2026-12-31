@@ -68,6 +68,7 @@ class Sentinel:
         self.session = None
         self.covers = []
         self.worker = None
+        self.notify = None
         QApplication.instance().screenAdded.connect(self.add_screen)
 
     def add_screen(self, screen):
@@ -85,8 +86,17 @@ class Sentinel:
             return
         self.next_check = time.monotonic() + 15
         self.session.attempts += 1
-        self.worker = threading.Thread(target=self.session.check, daemon=True)
+        self.worker = threading.Thread(target=self.check_activity, args=(self.session,), daemon=True)
         self.worker.start()
+
+    def check_activity(self, session):
+        photos, errors = session.photos, session.errors
+        session.check()
+        if self.notify and session.active:
+            detail = ("Rosto detectado. Foto salva no PC." if session.photos > photos else
+                      "Falha na câmera ou na gravação." if session.errors > errors else
+                      "Nenhum rosto detectado.")
+            self.notify("Atividade no PC. " + detail)
 
     def toggle(self, enabled):
         if enabled and not self.session:

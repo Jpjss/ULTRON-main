@@ -1,9 +1,13 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="pt-BR">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ULTRON Dashboard</title>
+  <title>ULTRON</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/ultron.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#07090f">
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     :root {
@@ -118,7 +122,7 @@
       animation: mic-pulse 1s ease-in-out infinite;
     }
     #mic-btn.unsupported { opacity: 0.3; cursor: not-allowed; }
-    @keyframes mic-pulse { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:0.65;transform:scale(0.97)} }
+    @keyframes mic-pulse { 0%,100%{opacity:1} 50%{opacity:0.72} }
 
     /* ── TOAST ── */
     #toast {
@@ -130,25 +134,64 @@
       pointer-events:none; white-space:nowrap;
     }
     #toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+    body {height:100dvh}
+    #inp {min-width:0;font-size:16px}
+    @media(max-width:600px){
+      .url,.spacer {display:none}
+      header {justify-content:space-between;gap:6px;padding:12px}
+      footer {padding:8px;gap:5px;flex-wrap:wrap}
+      .btn {padding:12px 9px;letter-spacing:.5px}
+      #inp {flex-basis:100%;width:100%}
+      .btn-send {margin-left:auto}
+    }
+    #neural {display:flex;align-items:center;gap:12px;padding:8px 14px;background:radial-gradient(ellipse at 12% 60%,#471120,transparent 57%);border-bottom:1px solid var(--border)}
+    #brain {width:76px;height:76px}
+    #neural strong {font-size:13px;display:block;margin-bottom:6px}
+    #route {font-size:12px;color:#c0c9df}
+    #neural button,#pc button {color:#f5efff;background:#1a1c2b;border:1px solid #41445a;padding:11px;border-radius:12px;font:600 13px system-ui}
+    #neural button {margin-left:auto}
+    #pc {background:#101321;color:#edf1ff;border:1px solid #454960;border-radius:20px;width:min(92vw,380px);margin:auto;padding:22px}
+    #pc::backdrop {background:#000a}
+    #pc p {margin:16px 0;font-size:14px;line-height:1.5}
+    #pc form {float:right}
+    #alert {background:#401724;color:#ffe1e6;text-align:left;border:0;padding:10px;font-size:13px}
+    @media(max-height:500px){#brain{width:40px;height:40px}}
   </style>
 </head>
 <body>
   <div id="toast"></div>
   <header>
-    <div class="logo"><em>J</em>ARVIS</div>
-    <div class="pill" id="pill"><span class="dot"></span><span id="st">Connecting</span></div>
+    <div class="logo"><em>U</em>LTRON</div>
+    <div class="pill" id="pill"><span class="dot"></span><span id="st">Conectando</span></div>
     <div class="enc-badge" id="enc">AES-GCM</div>
     <div class="spacer"></div>
-    <div class="url">__IP__:__PORT__</div>
   </header>
+  <section id="neural">
+    <canvas id="brain" width="180" height="180" aria-hidden="true"></canvas>
+    <div><strong id="voiceState">Conversa no PC</strong><span id="route">Toque no microfone para assumir</span></div>
+    <button onclick="openPC()">PC</button>
+  </section>
+  <button hidden id="alert" onclick="dismissAlert()" aria-live="polite"></button>
+  <button hidden id="recover" style="padding:12px;background:#422136;color:white;border:0" onclick="restartPanel(true)"></button>
+  <dialog id="pc">
+    <form method="dialog"><button>Fechar</button></form>
+    <h3>Controle do PC</h3>
+    <p id="pcStatus" aria-live="polite"></p>
+    <button onclick="control('volume_down')">− 5%</button>
+    <button onclick="control('volume_up')">+ 5%</button>
+    <p><button id="guard" disabled>Sentinela</button></p>
+    <button id="handoff" onclick="doMic();pcDialog.close()">Conversar pelo celular</button>
+    <p id="pcResult" aria-live="polite"></p>
+    <button onclick="restartPanel(true)">Reabrir sessão</button>
+  </dialog>
   <main id="feed"></main>
   <footer>
-    <input id="inp" placeholder="Send a command to ULTRON…" autocomplete="off">
+    <input id="inp" placeholder="Mensagem para o ULTRON…" autocomplete="off" enterkeyhint="send">
     <label class="btn-attach" for="file-inp" title="Send file">📎</label>
     <input type="file" id="file-inp" multiple accept="*/*" style="display:none">
     <button id="mic-btn" onclick="doMic()" title="Voice command">🎤</button>
-    <button class="btn btn-wake" id="wake" onclick="doWake()">WAKE</button>
-    <button class="btn btn-send" onclick="doSend()">SEND</button>
+    <button class="btn btn-wake" id="wake" onclick="doWake()">ACORDAR</button>
+    <button class="btn btn-send" onclick="doSend()">ENVIAR</button>
   </footer>
 
   <script>
@@ -160,10 +203,14 @@
       location.replace('/login');
     }
 
+    const privateOrigin = '__PRIVATE_ORIGIN__';
+    const routes = [privateOrigin, privateOrigin + ':8443'];
+    let endpoint = location.origin;
+    const canSwitch = privateOrigin && routes.includes(endpoint);
     function _authHeader() { return { 'Authorization': `Bearer ${_authToken}` }; }
     function _authFetch(url, opts = {}) {
       opts.headers = Object.assign({}, opts.headers, _authHeader());
-      return fetch(url, opts);
+      return fetch(endpoint + url, {...opts, redirect:'error'});
     }
 
     // ── AES-256-GCM encryption (Web Crypto) ──────────────────────────────────
@@ -242,16 +289,243 @@
     const pill  = document.getElementById('pill');
     const stTxt = document.getElementById('st');
     const wake  = document.getElementById('wake');
+    const pcDialog = document.getElementById('pc');
+    const banner = document.getElementById('alert');
+    const guard = document.getElementById('guard');
+    function dismissAlert() {
+      sessionStorage.setItem('seenAlert', banner.dataset.ts);
+      banner.hidden = true;
+    }
+    function openPC() {
+      pcDialog.showModal();
+      document.getElementById('handoff').textContent = _micStm ? 'Voltar ao PC' : 'Conversar pelo celular';
+      control('status');
+    }
+    async function control(action) {
+      const result = document.getElementById('pcResult');
+      guard.disabled = true;
+      result.textContent = 'Consultando o PC…';
+      try {
+        const r = await _authFetch('/api/pc', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})});
+        if (!r.ok) throw Error();
+        const s = await r.json();
+        document.getElementById('pcStatus').textContent = 'Volume do PC · ' + (s.volume == null ? 'indisponível' : s.volume+'%');
+        guard.textContent = (s.guard ? 'Desativar' : 'Ativar') + ' Sentinela';
+        guard.onclick = () => control(s.guard ? 'guard_off' : 'guard_on');
+        guard.disabled = false;
+        result.textContent = s.message;
+      } catch { result.textContent = 'Não foi possível consultar o PC.'; }
+    }
 
     const _wsProto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const _wsUrl   = `${_wsProto}://${location.host}/ws?token=${encodeURIComponent(_authToken)}`;
-    const ws       = new WebSocket(_wsUrl);
-
-    ws.onopen    = () => { sys('Remote session active.'); toast('Connected to ULTRON'); };
-    ws.onclose   = () => sys('Connection lost — refresh to reconnect.');
-    ws.onerror   = () => sys('Connection error.');
-    ws.onmessage = (e) => {
+    function socketUrl(path) {
+      return _wsProto + '://' + new URL(endpoint).host + path + '?token=' + encodeURIComponent(_authToken);
+    }
+    let revision = 0, historyRetry, lastRows = '', httpSeen = 0;
+    const recover = document.getElementById('recover');
+    const draftInput = document.getElementById('inp');
+    const savedPanel = sessionStorage.getItem('ultronRecovery');
+    sessionStorage.removeItem('ultronRecovery');
+    const restored = savedPanel ? JSON.parse(savedPanel) : null;
+    if (restored && Date.now()-restored.at < 120000) draftInput.value = restored.draft;
+    let lastChatReply = Date.now(), restarting = false, sending = 0;
+    let probing = false, switching = false, nextSwitch = 0;
+    async function tryAlternate(manual) {
+      if (!canSwitch || switching || document.hidden || (!manual && Date.now()<nextSwitch)) return;
+      switching = true;
+      const candidate = routes.find(url => url !== endpoint);
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 6500);
+      recover.hidden = false;
+      recover.textContent = 'Testando outra conexão com o PC…';
+      try {
+        const r = await fetch(candidate + '/api/instance', {
+          cache:'no-store', credentials:'omit', redirect:'error', signal:controller.signal
+        });
+        if (!r.ok || (await r.json()).id !== '__INSTANCE__') throw Error();
+        if (document.hidden) return;
+        endpoint = candidate;
+        nextSwitch = Date.now()+15000;
+        recover.textContent = 'Restabelecendo a conversa…';
+        networkChange();
+      } catch {
+        nextSwitch = Date.now()+4000;
+        recover.textContent = 'PC sem resposta. Toque para tentar novamente.';
+        if (manual) networkChange();
+      } finally {
+        clearTimeout(timeout);
+        switching = false;
+      }
+    }
+    async function checkFreshPage() {
+      if (probing || restarting || sessionStorage.getItem('ultronReloadAt')) return;
+      probing = true;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 7000);
+      try {
+        const response = await fetch('/login?check=' + Date.now(), {
+          cache:'no-store', redirect:'error', signal:controller.signal
+        });
+        if (response.ok && Date.now()-lastChatReply > 15000) restartPanel();
+      } catch {
+        // Keep the current page and its draft until the PC is reachable.
+      } finally {
+        clearTimeout(timeout);
+        probing = false;
+      }
+    }
+    function restartPanel(manual = false) {
+      if (manual && pcDialog.open) pcDialog.close();
+      if (canSwitch) return tryAlternate(manual);
+      if (document.hidden || restarting || sending) return;
+      if (!manual && sessionStorage.getItem('ultronReloadAt')) return;
+      restarting = true;
+      const at = Date.now();
+      sessionStorage.setItem('ultronReloadAt', String(at));
+      sessionStorage.setItem('ultronRecovery', JSON.stringify({
+        at, draft:draftInput.value, voice:Boolean(_micStm)
+      }));
+      _stopVoice();
+      location.replace('/?resume=' + at);
+    }
+    async function timedFetch(url, options, readRows = false) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      try {
+        const res = await _authFetch(url, {...options, signal: controller.signal});
+        if (readRows && res.ok) return {ok:true, status:res.status, rows:await res.json()};
+        return res;
+      } finally { clearTimeout(timeout); }
+    }
+    async function syncChat() {
+      if (!_authToken || document.hidden) return;
+      clearTimeout(historyRetry);
+      historyRetry = null;
+      const id = ++revision;
+      try {
+        const res = await timedFetch('/api/chat', {cache:'no-store'}, true);
+        if (id !== revision) return;
+        if (res.status === 401) return location.replace('/login');
+        if (res.status === 403) return sys('Abra o endereço HTTPS do PC para acessar a conversa.');
+        if (!res.ok) throw Error();
+        const rows = res.rows;
+        if (id !== revision) return;
+        recover.hidden = Date.now()-lastChatReply < 15000;
+        recover.textContent = 'Chat disponível. Toque para restabelecer a conexão ao vivo.';
+        httpSeen = Date.now();
+        if (chatSocket?.readyState !== WebSocket.OPEN || Date.now()-chatSeen > 7000) {
+          stTxt.textContent = 'Chat via HTTPS';
+          pill.className = 'pill on';
+          historyRetry = setTimeout(syncChat, 4000);
+        }
+        const snapshot = JSON.stringify(rows);
+        if (lastRows === snapshot) return;
+        lastRows = snapshot;
+        const bottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
+        const top = feed.scrollTop;
+        feed.querySelectorAll('.msg-u,.msg-j').forEach(node => node.remove());
+        for (const row of rows) append(row.speaker, row.text);
+        if (!bottom) feed.scrollTop = top;
+      } catch {
+        if (id !== revision) return;
+        recover.hidden = false;
+        recover.textContent = 'PC sem resposta. Toque para reabrir a sessão.';
+        historyRetry = setTimeout(syncChat, 3000);
+      }
+    }
+    let chatSocket, retryTimer, chatSeen = 0;
+    function waitingForSocket() {
+      if (Date.now() - httpSeen < 12000) {
+        stTxt.textContent = 'Chat via HTTPS';
+        pill.className = 'pill on';
+      } else {
+        stTxt.textContent = 'Reconectando…';
+        pill.className = 'pill';
+      }
+    }
+    function connectChat() {
+      if (!_authToken) return;
+      clearTimeout(retryTimer);
+      if (chatSocket) {
+        chatSocket.onopen = chatSocket.onclose = chatSocket.onmessage = null;
+        chatSocket.close();
+      }
+      const ws = chatSocket = new WebSocket(socketUrl('/ws'));
+      chatSeen = Date.now();
+      ws.onopen = () => {
+        chatSeen = Date.now();
+        stTxt.textContent = 'Conectado';
+        toast('Conectado ao ULTRON');
+      };
+      ws.onclose = e => {
+        if (e.code === 4001) return location.replace('/login');
+        waitingForSocket();
+        if (!historyRetry) historyRetry = setTimeout(syncChat, 500);
+        retryTimer = setTimeout(connectChat, 3000);
+      };
+      ws.onmessage = e => {
+        lastChatReply = chatSeen = Date.now();
+        receiveEvent(e);
+      };
+    }
+    connectChat();
+    syncChat();
+    let pausedVoiceAt = 0;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        networkChange();
+        if (pausedVoiceAt && Date.now()-pausedVoiceAt < 30000 && !_micStm) {
+          routeState('Retomando voz…','Se necessário, toque no microfone');
+          voiceFailures = 1;
+          doMic();
+        }
+        pausedVoiceAt = 0;
+      }
+      else if (_micStm) {
+        pausedVoiceAt = Date.now();
+        _stopVoice();
+        routeState('Voz pausada','Toque no microfone para retomar');
+      }
+    });
+    function networkChange() {
+      if (document.hidden) return;
+      connectChat();
+      syncChat();
+      if (_micStm) reconnectVoice();
+    }
+    window.addEventListener('pageshow', e => { if (e.persisted) networkChange(); });
+    window.addEventListener('online', networkChange);
+    navigator.connection?.addEventListener('change', () => {
+      if (Date.now() - chatSeen > 4000) networkChange();
+    });
+    setInterval(() => {
+      if (document.hidden) return;
+      if (canSwitch && Date.now()-lastChatReply > 9000) tryAlternate(false);
+      if (Date.now()-lastChatReply > 15000) {
+        waitingForSocket();
+        if (!canSwitch) {
+          if (Date.now()-httpSeen < 10000) restartPanel();
+          else checkFreshPage();
+        }
+      }
+      if (Date.now() - chatSeen > 12000) {
+        waitingForSocket();
+        connectChat();
+        syncChat();
+      } else if (chatSocket?.readyState === WebSocket.OPEN) {
+        chatSocket.send(JSON.stringify({type:'ping'}));
+      }
+      if (_voiceWs && Date.now() - voiceSeen > 9000) reconnectVoice();
+    }, 3000);
+    function receiveEvent(e) {
       const m = JSON.parse(e.data);
+      if (m.type === 'pong') sessionStorage.removeItem('ultronReloadAt');
+      if (m.type === 'sentinel' && sessionStorage.getItem('seenAlert') !== m.ts) {
+        banner.dataset.ts = m.ts;
+        banner.textContent = 'Sentinela · '+new Date(m.ts).toLocaleString('pt-BR')+' · '+m.text+'  ×';
+        banner.hidden = false;
+      }
+      if (m.type === 'chat_changed')  syncChat();
       if (m.type === 'log')           append(m.speaker, m.text);
       if (m.type === 'status')        setStatus(m.state);
       if (m.type === 'wake')          sys('Wake word detected — connecting…');
@@ -261,9 +535,9 @@
 
     function setStatus(s) {
       if (s === 'active') {
-        pill.className = 'pill on'; stTxt.textContent = 'Active'; wake.classList.remove('show');
+        pill.className = 'pill on'; stTxt.textContent = 'Ativo'; wake.classList.remove('show');
       } else {
-        pill.className = 'pill'; stTxt.textContent = 'Sleeping'; wake.classList.add('show');
+        pill.className = 'pill'; stTxt.textContent = 'Em espera'; wake.classList.add('show');
       }
     }
 
@@ -274,7 +548,7 @@
         d.innerHTML = `<div class="lbl">Ultron</div>${esc(text)}`;
       } else {
         d.className = 'msg msg-u';
-        d.innerHTML = `<div class="lbl">You</div>${esc(text)}`;
+        d.innerHTML = `<div class="lbl">Você</div>${esc(text)}`;
       }
       feed.appendChild(d);
       feed.scrollTop = feed.scrollHeight;
@@ -334,7 +608,7 @@
       feed.scrollTop = feed.scrollHeight;
 
       const xhr = new XMLHttpRequest();
-      xhr.open('POST', '/api/upload');
+      xhr.open('POST', endpoint + '/api/upload');
       xhr.setRequestHeader('Authorization', `Bearer ${_authToken}`);
 
       xhr.upload.onprogress = (e) => {
@@ -414,14 +688,21 @@
       const txt = inp.value.trim();
       if (!txt) return;
       inp.value = '';
-      append('user', txt);
-      const enc  = await _encrypt(txt);
-      const body = enc ? { enc } : { text: txt };
-      _authFetch('/api/command', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      });
+      sending++;
+      try {
+        const enc = await _encrypt(txt);
+        const res = await timedFetch('/api/command', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(enc ? {enc} : {text:txt})
+        });
+        if (!res.ok) throw Error();
+        if (chatSocket?.readyState !== WebSocket.OPEN || Date.now()-chatSeen > 5000) syncChat();
+      } catch {
+        if (!inp.value) inp.value = txt;
+        networkChange();
+        sys('Envio não confirmado. Confira a conversa antes de reenviar.');
+      } finally { sending--; }
     }
 
     function doWake() {
@@ -448,8 +729,41 @@
     let _audioCtx = null;
     let _micStm   = null;
     let _audioNd  = null;
+    let playAt = 0, pulse = 0;
+    function routeState(title, hint) {
+      document.getElementById('voiceState').textContent = title;
+      document.getElementById('route').textContent = hint;
+    }
+    const graph = document.getElementById('brain').getContext('2d');
+    function animateBrain(ms) {
+      const t = ms * .00045, pts = [];
+      graph.clearRect(0,0,180,180);
+      const talking = _audioCtx && playAt > _audioCtx.currentTime;
+      const color = talking ? '#68edff' : '#ff405e';
+      for(let i=0;i<85;i++){
+        const y = 1-2*(i+.5)/85, a=i*2.39996+t, r=Math.sqrt(1-y*y);
+        const scale=68+9*pulse+3*Math.sin(t*4+i*.2);
+        pts.push([90+scale*r*Math.cos(a),90+scale*y, r*Math.sin(a)]);
+      }
+      graph.fillStyle=graph.strokeStyle=color;
+      for(const [x,y,z] of pts){
+        graph.globalAlpha=.55+.42*z;
+        graph.beginPath();graph.arc(x,y,2.3+z,0,Math.PI*2);graph.fill();
+        graph.globalAlpha=.2+.12*z;
+        graph.beginPath();
+        for(const [u,v,w] of pts) if(u>x && (u-x)**2+(v-y)**2+4500*(z-w)**2<1150){
+          graph.moveTo(x,y);graph.lineTo(u,v);
+        }
+        graph.stroke();
+      }
+      pulse*=.94;
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) requestAnimationFrame(animateBrain);
+    }
+    animateBrain(0);
 
     function _micIdle() {
+      playAt = 0;
+      routeState('Conversa no PC','Toque no microfone para assumir');
       micBtn.innerHTML = '🎤';
       micBtn.title     = 'Voice — tap to speak';
       micBtn.classList.remove('recording');
@@ -500,37 +814,91 @@
     }
 
     async function doMic() {
-      if (_voiceWs) { _stopVoice(); return; }
+      if (micBtn.disabled) return;
+      if (_micStm) { _stopVoice(); return; }
 
       if (!navigator.mediaDevices?.getUserMedia) {
         _showVoiceSetup();
         return;
       }
       let stream;
+      const ctx = new AudioContext();
+      micBtn.disabled = true;
       try {
+        await Promise.race([ctx.resume(),new Promise((_,reject) =>
+          setTimeout(() => reject(Error('Toque no microfone para retomar')), 3000))]);
         stream = await navigator.mediaDevices.getUserMedia({
           audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
         });
       } catch (e) {
+        ctx.close();
+        routeState('Voz pausada','Toque no microfone para retomar');
         sys(e.name === 'NotAllowedError'
           ? 'Microphone denied — tap the address bar lock and allow microphone.'
           : 'Mic error: ' + e.message);
         return;
+      } finally { micBtn.disabled = false; }
+      if (document.hidden) {
+        stream.getTracks().forEach(track => track.stop());
+        ctx.close();
+        return;
       }
 
-      // 16 kHz context (fall back to native rate — _f32toPcm16 resamples)
-      let ctx;
-      try { ctx = new AudioContext({ sampleRate: 16000 }); }
-      catch (_) { ctx = new AudioContext(); }
-      if (ctx.state === 'suspended') await ctx.resume();
+      _audioCtx = ctx;
+      _micStm = stream;
+      stream.getAudioTracks()[0].onended = () => { if (stream === _micStm) _stopVoice(); };
+      connectVoice();
+    }
 
-      const wsProto = location.protocol === 'https:' ? 'wss' : 'ws';
-      const ws = new WebSocket(
-        `${wsProto}://${location.host}/ws/phone-audio?token=${encodeURIComponent(_authToken)}`
-      );
+    let voiceSeen = 0, voiceTimer, voiceFailures = 0, busyRetries = 0;
+    function reconnectVoice() {
+      if (!_micStm || document.hidden) return _stopVoice();
+      const old = _voiceWs;
+      _voiceWs = null;
+      if (old && old.readyState < 2) old.close();
+      clearTimeout(voiceTimer);
+      routeState('Reconectando voz…','Toque em parar para cancelar');
+      micBtn.textContent = '⏹';
+      voiceTimer = setTimeout(connectVoice, Math.min(6000, 1000 * 2 ** voiceFailures++));
+    }
+
+    function connectVoice() {
+      if (!_micStm || document.hidden) return _stopVoice();
+      const ctx = _audioCtx, stream = _micStm;
+      voiceSeen = Date.now();
+      const ws = new WebSocket(socketUrl('/ws/phone-audio'));
       ws.binaryType = 'arraybuffer';
+      ws.onmessage = event => {
+        if (ws !== _voiceWs || ctx.state === 'closed') return;
+        voiceSeen = Date.now();
+        if (voiceFailures) {
+          voiceFailures = busyRetries = 0;
+          routeState('Conversa no celular','Toque em parar para voltar ao PC');
+          toast('Voz reconectada');
+        }
+        if (typeof event.data === 'string') return;
+        const pcm = new Int16Array(event.data);
+        const buffer = ctx.createBuffer(1,pcm.length,24000);
+        const channel = buffer.getChannelData(0);
+        for(let i=0;i<pcm.length;i++){
+          channel[i]=pcm[i]/32768;
+          pulse=Math.max(pulse,Math.abs(channel[i]));
+        }
+        const source = ctx.createBufferSource();
+        source.buffer=buffer;
+        source.connect(ctx.destination);
+        if (playAt < ctx.currentTime) playAt=ctx.currentTime+.12;
+        source.start(playAt);
+        playAt += buffer.duration;
+      };
+      function transmit(data) {
+        const socket = _voiceWs;
+        if(ctx !== _audioCtx || socket?.readyState !== 1 || socket.bufferedAmount > 32000) return;
+        socket.send(playAt && ctx.currentTime < playAt+.18 ? new ArrayBuffer(data.byteLength) : data);
+      }
 
       ws.onopen = async () => {
+        if (ws !== _voiceWs || _audioNd) return;
         const rate = ctx.sampleRate;
         const src  = ctx.createMediaStreamSource(stream);
 
@@ -540,6 +908,7 @@
           const burl = URL.createObjectURL(new Blob([wCode], { type: 'application/javascript' }));
           await ctx.audioWorklet.addModule(burl);
           URL.revokeObjectURL(burl);
+          if (ws !== _voiceWs) return;
           const nd = new AudioWorkletNode(ctx, 'j');
           // Buffer to 1024 samples (64 ms at 16 kHz) before sending —
           // matches PC mic chunk size, prevents queue flooding on the server.
@@ -550,17 +919,18 @@
             if (_plen >= 1024) {
               const out = new Int16Array(_plen); let off = 0;
               for (const c of _pbuf) { out.set(c, off); off += c.length; }
-              if (ws.readyState === 1) ws.send(out.buffer);
+              transmit(out.buffer);
               _pbuf = []; _plen = 0;
             }
           };
-          src.connect(nd);
+          src.connect(nd); nd.connect(ctx.destination);
           _audioNd = nd;
         } catch (_) {
           // ScriptProcessor fallback (deprecated, still works everywhere)
+          if (ws !== _voiceWs) return;
           const sp = ctx.createScriptProcessor(4096, 1, 1);
           sp.onaudioprocess = e => {
-            if (ws.readyState === 1) ws.send(_f32toPcm16(e.inputBuffer.getChannelData(0), rate));
+            transmit(_f32toPcm16(e.inputBuffer.getChannelData(0), rate));
           };
           src.connect(sp); sp.connect(ctx.destination);
           _audioNd = sp;
@@ -569,19 +939,27 @@
         micBtn.innerHTML = '⏹';
         micBtn.title     = 'Tap to stop';
         micBtn.classList.add('recording');
-        sys('Voice live — speak now');
-        toast('🎤 Live');
+        routeState('Conversa no celular','Toque em parar para voltar ao PC');
+        toast('Microfone ativo');
       };
 
-      ws.onclose = () => { _stopVoice(); };
-      ws.onerror = () => { sys('Voice connection failed.'); _stopVoice(); };
+      ws.onclose = e => {
+        if (ws !== _voiceWs) return;
+        if (e.code !== 4001 && (e.code !== 4009 || (voiceFailures && busyRetries++ < 3))) {
+          reconnectVoice();
+          return;
+        }
+        _stopVoice();
+        sys(e.code === 4009 ? 'Outro celular está usando a voz.' : 'Conexão de voz encerrada.');
+      };
+      ws.onerror = () => { if (ws === _voiceWs) reconnectVoice(); };
 
       _voiceWs  = ws;
-      _audioCtx = ctx;
-      _micStm   = stream;
     }
 
     function _stopVoice() {
+      clearTimeout(voiceTimer);
+      voiceFailures = busyRetries = 0;
       if (_audioNd)  { try { _audioNd.disconnect(); }  catch (_) {}; _audioNd  = null; }
       if (_audioCtx) { try { _audioCtx.close(); }      catch (_) {}; _audioCtx = null; }
       if (_micStm)   { _micStm.getTracks().forEach(t => t.stop()); _micStm = null; }
@@ -590,6 +968,13 @@
         if (w.readyState < 2) w.close();
       }
       _micIdle();
+    }
+    if (location.search.startsWith('?resume=')) {
+      history.replaceState(null, '', '/');
+      if (_authToken && restored?.voice && Date.now()-restored.at < 30000 && !document.hidden) {
+        voiceFailures = 1;
+        doMic();
+      }
     }
   </script>
 </body>

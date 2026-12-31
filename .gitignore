@@ -12,8 +12,9 @@ config/whatsapp_web/          # a LINKED WhatsApp session — committing it hand
 **/token*.json                # Google OAuth tokens (Gmail / Calendar plugins)
 **/client_secret*.json        # Google OAuth client secrets
 *credentials*.json
-.env
-.env.*
+[Ee][Nn][Vv]
+.[Ee][Nn][Vv]
+.[Ee][Nn][Vv].*
 
 # ── Personal data the assistant accumulates about you ─────────────────────────
 memory/long_term.json
@@ -52,6 +53,7 @@ screenshots/
 
 # Local credentials and private routines
 /config/api_keys.json
+/config/certs/
 /memory/routines.json
 /memory/tasks/
 /memory/sentinela/

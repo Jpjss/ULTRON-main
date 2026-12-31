@@ -856,6 +856,8 @@ class UltronLive:
                 speaking = self._is_speaking
             if speaking:
                 continue
+            if self._phone_active:
+                continue
             if (time.monotonic() - self._last_user_speech) > self._wake_sleep_timeout:
                 self.sleep(reason="no speech for 2 minutes")
 
@@ -1234,8 +1236,9 @@ class UltronLive:
         # an obvious reason. Once per run, and a no-op when nothing is blocked.
         try:
             from dashboard.server import PORT, SECURE_PORT, fix_network_access
-            threading.Thread(target=fix_network_access, args=(PORT, SECURE_PORT),
-                             daemon=True, name="dashboard-firewall").start()
+            if not self._dashboard.tailscale_url():
+                threading.Thread(target=fix_network_access, args=(PORT, SECURE_PORT),
+                                 daemon=True, name="dashboard-firewall").start()
         except Exception as e:
             print(f"[Dashboard] Firewall check skipped: {e}")
         key    = self._dashboard.new_key()
@@ -1250,6 +1253,9 @@ class UltronLive:
         self._session_log.append(f"{author}: {text}")
         try:
             history.record(author, text)
+            if self._dashboard and self._loop.is_running():
+                asyncio.run_coroutine_threadsafe(
+                    self._dashboard.broadcast({"type": "chat_changed"}), self._loop)
         except sqlite3.Error as exc:
             self.ui.write_log(f"SYS: Falha ao salvar o histórico local ({type(exc).__name__}).")
 
@@ -2226,12 +2232,6 @@ class UltronLive:
                                 self._last_out_logged = ""   # new exchange
                                 self.ui.write_log(f"You: {full_in}")
                                 self._record_turn("User", full_in)
-                                if self._dashboard:
-                                    asyncio.create_task(self._dashboard.broadcast({
-                                        "type": "log", "speaker": "user",
-                                        "text": full_in,
-                                        "ts": datetime.now().isoformat(),
-                                    }))
                             in_buf = []
 
                             full_out = (_clean_transcript(source_transcript) if source_transcript is not None
@@ -2246,12 +2246,6 @@ class UltronLive:
                                 self._last_out_logged = full_out
                                 self.ui.write_log(f"{self._asst_name}: {full_out}")
                                 self._record_turn(self._asst_name, full_out)
-                                if self._dashboard:
-                                    asyncio.create_task(self._dashboard.broadcast({
-                                        "type": "log", "speaker": "ultron",
-                                        "text": full_out,
-                                        "ts": datetime.now().isoformat(),
-                                    }))
                             out_buf = []
 
                             if self._vision_close_pending:
@@ -2466,7 +2460,12 @@ class UltronLive:
                             trace.mark("speaker_write_call", segment=segment,
                                        physical_audibility_measured=False)
                         return stream.write(data)
-                    underflow = await asyncio.to_thread(write_traced_pcm, playback, tuple(groups))
+                    if self._dashboard and await self._dashboard.phone_playback(playback):
+                        # Pace the remote sink like the local blocking speaker.
+                        await asyncio.sleep(len(playback) / (2 * RECEIVE_SAMPLE_RATE))
+                        underflow = False
+                    else:
+                        underflow = await asyncio.to_thread(write_traced_pcm, playback, tuple(groups))
                     if underflow:
                         self._play_cursor = 0.0
                     for trace, segment in groups:
@@ -2851,6 +2850,25 @@ class UltronLive:
 
     # ── Phone audio relay ────────────────────────────────────────────────────────
 
+    def _pc_control(self, action):
+        volume = audio_devices.get_output_volume()
+        message = ""
+        if action in ("guard_on", "guard_off"):
+            message = self.ui.set_sentinel(action == "guard_on")
+        elif action in ("volume_up", "volume_down"):
+            if volume is None or not audio_devices.set_output_volume(
+                    max(0, min(100, volume + (5 if action == "volume_up" else -5)))):
+                message = "Não consegui ajustar o volume do PC."
+            volume = audio_devices.get_output_volume()
+        return {"volume": volume, "guard": self.ui.sentinel_active(), "message": message}
+
+    def _sentinel_alert(self, message):
+        def publish():
+            event = {"type": "sentinel", "text": message, "ts": datetime.now().isoformat()}
+            self._dashboard.last_alert = event
+            self._keep_task(asyncio.create_task(self._dashboard.broadcast(event)))
+        self._loop.call_soon_threadsafe(publish)
+
     async def _relay_phone_audio(self) -> None:
         """Forward phone mic PCM chunks from dashboard queue into the Gemini Live session."""
         q = self._dashboard._phone_audio_queue
@@ -2892,19 +2910,20 @@ class UltronLive:
                 if self.session:
                     if self._startup_brief_active:
                         self.ui.write_log("SYS: The opening briefing is in progress.")
+                        await self._dashboard.broadcast({"type":"sys", "text":"Aguarde o resumo inicial e reenvie a mensagem."})
                         continue
                     # A remote command is deliberate control and the phone user
                     # has no desktop WAKE button — so it wakes ULTRON if asleep.
                     if self._wake_enabled and not self._awake:
                         self.wake(reason="remote command")
-                    self._record_turn("User", text)
                     await self.session.send_client_content(
                         turns={"role": "user", "parts": [{"text": text}]},
                         turn_complete=True,
                     )
-                    self.ui.write_log(f"[Web]: {text}")
+                    self._record_turn("User", text)
+                    self.ui.write_log(f"You: {text}")
                 else:
-                    print(f"[Dashboard] Dropped command (no session): {text}")
+                    await self._dashboard.broadcast({"type":"sys", "text":"PC sem sessão ativa. Reenvie quando conectar."})
             except asyncio.TimeoutError:
                 pass
             except Exception as e:
@@ -3157,6 +3176,9 @@ class UltronLive:
             from dashboard.server import DashboardServer
             self._dashboard = DashboardServer()
             self._dashboard.set_connect_callback(self._on_phone_connected)
+            self._dashboard.set_wake_callback(lambda: self.wake(reason="celular"))
+            self._dashboard.pc_control = self._pc_control
+            self.ui.on_sentinel_alert = self._sentinel_alert
             self._keep_task(asyncio.create_task(self._dashboard.serve()))
             # Runs for the whole lifetime, not just inside an active session
             self._keep_task(asyncio.create_task(self._process_dashboard_commands()))

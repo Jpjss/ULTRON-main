@@ -1,8 +1,12 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="pt-BR">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/ultron.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#07090f">
   <title>ULTRON</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -130,25 +134,29 @@
       font-size: 12px;
       margin-bottom: 16px;
     }
+    .card {width:min(360px,94vw);padding:32px 24px}
+    #key {font-size:21px;letter-spacing:4px;padding:12px 4px}
+    label {display:block;font-size:14px;margin-bottom:16px}
+    .hint,.voice-note {color:#acb6cb}
+    @media(max-height:560px){body{align-items:flex-start}}
   </style>
 </head>
 <body>
   <div class="card" id="card">
-    <div class="logo"><em>J</em>ARVIS</div>
-    <div class="sub">Remote Access</div>
-    <p id="reconnecting">Reconnecting…</p>
-    <p class="hint">Press <strong style="color:var(--text)">Remote Control</strong> in the ULTRON desktop app to get a QR code or session key.</p>
+    <div class="logo"><em>U</em>LTRON</div>
+    <div class="sub">Acesso remoto</div>
+    <p id="reconnecting">Reconectando…</p>
+    <p class="hint">No PC, abra <strong>⚙ → Remote Control</strong> e digite aqui a chave de 8 caracteres.</p>
     <div class="key-wrap">
-      <input class="key-input" id="key" type="text" maxlength="6"
+      <input class="key-input" id="key" type="text" maxlength="8" aria-label="Chave de acesso"
              autocomplete="off" autocorrect="off" spellcheck="false"
-             placeholder="· · · · · ·">
+             placeholder="••••••••">
     </div>
     <div class="err" id="err"></div>
-    <button class="btn" onclick="doLogin()">CONNECT</button>
+    <label><input type="checkbox" id="remember"> Lembrar este dispositivo</label>
+    <button class="btn" onclick="doLogin()">CONECTAR</button>
     <p class="voice-note">
-      🎤 <strong style="color:var(--text)">Voice commands:</strong> open
-      <code>chrome://flags</code> on your phone, search
-      <code>Insecure origins treated as secure</code>, add your ULTRON URL, tap Relaunch.
+      O acesso salvo expira quando o ULTRON reinicia no PC.
     </p>
   </div>
 
@@ -171,9 +179,9 @@
           location.replace('/');
           return;
         }
+        if (r.status === 401) localStorage.removeItem('jarvis_device_token');
       } catch (_) {}
       // Device token rejected (server restarted) — clear it and show normal form
-      localStorage.removeItem('jarvis_device_token');
       document.getElementById('reconnecting').style.display = 'none';
     })();
 
@@ -182,33 +190,33 @@
 
     inp.addEventListener('input', () => {
       inp.value = inp.value.toUpperCase().replace(/[^A-Z2-9]/g, '');
-      if (inp.value.length === 6) doLogin();
     });
     inp.addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
 
     async function doLogin() {
       const key = inp.value.trim();
-      if (key.length < 6) { shake(); return; }
+      if (key.length !== 8) { shake(); return; }
       let data;
       try {
         const r = await fetch('/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pin: key })
+          body: JSON.stringify({ pin: key, remember: document.getElementById('remember').checked })
         });
         data = await r.json();
       } catch (e) {
-        document.getElementById('err').textContent = 'Connection error';
+        document.getElementById('err').textContent = 'Falha na conexão';
         shake(); return;
       }
       if (data.ok && data.token) {
+        if (data.device_token) localStorage.setItem('jarvis_device_token', data.device_token);
         sessionStorage.setItem('jarvis_key', key);
         sessionStorage.setItem('jarvis_token', data.token);
         location.href = '/';
       } else {
         inp.value = '';
         inp.focus();
-        document.getElementById('err').textContent = 'Invalid or expired key';
+        document.getElementById('err').textContent = 'Chave inválida ou expirada';
         shake();
       }
     }

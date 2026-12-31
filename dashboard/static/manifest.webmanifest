@@ -1,0 +1,12 @@
+{
+  "name": "ULTRON",
+  "short_name": "ULTRON",
+  "lang": "pt-BR",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#07090f",
+  "background_color": "#07090f",
+  "icons": [{"src": "/ultron.png", "sizes": "256x256", "type": "image/png"}]
+}

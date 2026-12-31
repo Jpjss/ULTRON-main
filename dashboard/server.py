@@ -726,7 +726,7 @@ class DashboardServer:
         self._token_keys: dict[str, str]  = {}   # auth_token → session_key
         self._aes_cache:  dict[str, bytes]= {}   # session_key → AES bytes
         self._clients: set[WebSocket]     = set()
-        self._history: list[dict]         = []
+        self._last_status = None
         self._command_queue               = asyncio.Queue()
         self._wake_callback               = None
         self._connect_callback            = None
@@ -734,6 +734,10 @@ class DashboardServer:
         self._throttle                    = _Throttle()
         self._device_sessions: dict[str, dict] = {}  # device_token → {session_key}
         self._phone_audio_queue: asyncio.Queue    = asyncio.Queue(maxsize=200)
+        self.voice_socket = None
+        self.voice_token = None
+        self.pc_control = None
+        self.last_alert = None
         self._uploads_dir                 = UPLOADS_DIR
         # Set by serve() when the port could not be taken, so the UI can say
         # why the QR code leads nowhere instead of showing it regardless.
@@ -789,9 +793,20 @@ class DashboardServer:
         certs = BASE_DIR / "config" / "certs"
         return (certs / "ultron.key").exists() and (certs / "ultron.crt").exists()
 
+    def tailscale_url(self) -> str:
+        from memory.config_manager import load_api_keys
+        import re
+        host = str(load_api_keys().get("dashboard_tailscale_host") or "").lower()
+        if re.fullmatch(r"[a-z0-9-]+\.[a-z0-9-]+\.ts\.net", host):
+            return "https://" + host
+        return ""
+
     def get_url(self) -> str:
         """The full URL the QR code carries — always with its scheme, so a
         scanner never has to guess."""
+        private = self.tailscale_url()
+        if private:
+            return private
         if self._ssl_enabled():
             return f"https://{self._ip}:{SECURE_PORT}"
         return f"http://{self._ip}:{PORT}"
@@ -804,7 +819,7 @@ class DashboardServer:
         looks exactly like the server being switched off. The redirector speaks
         HTTP, so it answers, and sends the browser on to the secure page.
         """
-        return f"{self._ip}:{PORT}"
+        return self.tailscale_url() or f"{self._ip}:{PORT}"
 
     def _aes_key(self, session_key: str) -> bytes:
         if session_key not in self._aes_cache:
@@ -828,15 +843,31 @@ class DashboardServer:
     def set_connect_callback(self, fn) -> None:
         self._connect_callback = fn
 
+    async def phone_playback(self, pcm):
+        ws = self.voice_socket
+        if ws is None:
+            return False
+        if not self._valid_token(self.voice_token):
+            return True
+        try:
+            await asyncio.wait_for(ws.send_bytes(pcm), 1)
+        except Exception:
+            if self.voice_socket is ws:
+                self.voice_socket = None
+        return True
+
     # ── broadcast ────────────────────────────────────────────────────────
 
     async def broadcast(self, msg: dict) -> None:
-        self._history.append(msg)
-        if len(self._history) > 300:
-            self._history = self._history[-300:]
+        if msg.get("type") == "status":
+            self._last_status = msg
         dead: set[WebSocket] = set()
         for ws in list(self._clients):
             try:
+                if not self._valid_token(ws.query_params.get("token", "").strip()):
+                    dead.add(ws)
+                    await ws.close(code=4001)
+                    continue
                 await ws.send_json(msg)
             except Exception:
                 dead.add(ws)
@@ -846,6 +877,18 @@ class DashboardServer:
 
     def _build_app(self) -> "FastAPI":
         app = FastAPI(docs_url=None, redoc_url=None)
+        private = self.tailscale_url()
+        instance = secrets.token_hex(16)
+        if private:
+            from fastapi.middleware.cors import CORSMiddleware
+            app.add_middleware(CORSMiddleware,
+                               allow_origins=[private, private + ":8443"],
+                               allow_methods=["GET", "POST"],
+                               allow_headers=["Authorization", "Content-Type"])
+
+        @app.get("/api/instance")
+        async def instance_id():
+            return JSONResponse({"id": instance}, headers={"Cache-Control":"no-store"})
 
         def _valid(tok: str) -> bool:
             """Is this token live? Expired ones are dropped as they are found,
@@ -861,6 +904,8 @@ class DashboardServer:
                 return False
             return True
 
+        self._valid_token = _valid
+
         def _auth(req: Request) -> bool:
             return _valid(req.headers.get("authorization", "")
                           .removeprefix("Bearer ").strip())
@@ -869,9 +914,17 @@ class DashboardServer:
             """The client address a throttle counts against."""
             return (getattr(getattr(req, "client", None), "host", "") or "unknown")
 
+        @app.get("/manifest.webmanifest")
+        async def manifest():
+            return FileResponse(STATIC_DIR / "manifest.webmanifest", media_type="application/manifest+json")
+
+        @app.get("/ultron.png")
+        async def mobile_icon():
+            return FileResponse(STATIC_DIR / "ultron.png", media_type="image/png")
+
         @app.get("/login", response_class=HTMLResponse)
         async def login_page():
-            return HTMLResponse(self._login_html)
+            return HTMLResponse(self._login_html, headers={"Cache-Control": "no-store"})
 
         @app.get("/", response_class=HTMLResponse)
         async def index():
@@ -879,9 +932,11 @@ class DashboardServer:
             # Server-side header auth can't work here because browser navigations
             # don't send custom headers (location.href doesn't carry Authorization).
             html = (self._app_html
+                    .replace("__PRIVATE_ORIGIN__", private)
+                    .replace("__INSTANCE__", instance)
                     .replace("__IP__", self._ip)
                     .replace("__PORT__", str(PORT)))
-            return HTMLResponse(html)
+            return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
         @app.post("/login")
         async def login(req: Request):
@@ -913,7 +968,12 @@ class DashboardServer:
                     {"type": "sys", "text": "Remote connection established."}
                 ))
                 # Bearer token in response body — no cookies needed (works on any browser/HTTP)
-                return JSONResponse({"ok": True, "token": tok})
+                result = {"ok": True, "token": tok}
+                if body.get("remember") is True and req.url.scheme == "https":
+                    device = secrets.token_urlsafe(32)
+                    self._device_sessions[device] = {"session_key": entered}
+                    result["device_token"] = device
+                return JSONResponse(result, headers={"Cache-Control": "no-store"})
             self._throttle.record_failure(who)
             return JSONResponse({"ok": False, "error": "Invalid or expired key"},
                                 status_code=401)
@@ -1041,28 +1101,66 @@ class DashboardServer:
 
         # ── Phone mic real-time audio → Gemini Live ──────────────────────────
 
+        @app.post("/api/pc")
+        async def pc(req: Request):
+            if not _auth(req) or req.url.scheme != "https":
+                return JSONResponse({"error":"Acesso negado"}, status_code=403)
+            action = (await req.json()).get("action")
+            if action not in ("status", "volume_up", "volume_down", "guard_on", "guard_off"):
+                return JSONResponse({"error":"Comando inválido"}, status_code=400)
+            if not self.pc_control:
+                return JSONResponse({"error":"PC indisponível"}, status_code=503)
+            return await asyncio.to_thread(self.pc_control, action)
+
         @app.websocket("/ws/phone-audio")
         async def phone_audio_ws(websocket: WebSocket, token: str = ""):
             tok = token.strip()
-            if not _valid(tok):
+            if not _valid(tok) or websocket.url.scheme != "wss":
+                await websocket.accept()
                 await websocket.close(code=4001)
                 return
             await websocket.accept()
+            if self.voice_socket is not None:
+                await websocket.close(code=4009)
+                return
+            self.voice_socket = websocket
+            self.voice_token = tok
+            next_ack = time.monotonic() + 2
+            if self._wake_callback:
+                self._wake_callback()
             asyncio.create_task(self.broadcast(
                 {"type": "sys", "text": "Phone microphone live."}
             ))
             try:
                 while True:
-                    data = await websocket.receive_bytes()
+                    data = await asyncio.wait_for(websocket.receive_bytes(), 5)
+                    if (self.voice_socket is not websocket or not _valid(tok)
+                            or not data or len(data) > 32768 or len(data) % 2):
+                        await websocket.close(code=4001)
+                        break
                     try:
                         self._phone_audio_queue.put_nowait(
                             {"data": data, "mime_type": "audio/pcm"}
                         )
                     except asyncio.QueueFull:
                         pass  # drop frame rather than block
+                    if time.monotonic() >= next_ack:
+                        await asyncio.wait_for(websocket.send_text("ack"), 2)
+                        next_ack = time.monotonic() + 2
+            except asyncio.TimeoutError:
+                # A stalled mobile network must not hold the voice slot while closing.
+                try:
+                    await asyncio.wait_for(websocket.close(code=4008), 1)
+                except (asyncio.TimeoutError, WebSocketDisconnect, OSError):
+                    pass
             except WebSocketDisconnect:
                 pass
             finally:
+                if self.voice_socket is websocket:
+                    self.voice_socket = None
+                    self.voice_token = None
+                    while not self._phone_audio_queue.empty():
+                        self._phone_audio_queue.get_nowait()
                 asyncio.create_task(self.broadcast(
                     {"type": "sys", "text": "Phone microphone stopped."}
                 ))
@@ -1155,23 +1253,44 @@ class DashboardServer:
                 return JSONResponse({"error": "Not found"}, status_code=404)
             return FileResponse(str(path), filename=safe)
 
+        @app.get("/api/chat")
+        async def chat(request: Request):
+            if not _auth(request):
+                return JSONResponse({"error": "unauthorized"}, status_code=401)
+            if request.url.scheme != "https":
+                return JSONResponse({"error": "https_required"}, status_code=403)
+            from memory import history
+            rows = await asyncio.to_thread(history.search, limit=100)
+            return JSONResponse([
+                {"speaker": "user" if row["author"] == "User" else "ultron",
+                 "text": row["body"], "ts": row["stamp"]}
+                for row in reversed(rows)
+            ], headers={"Cache-Control": "no-store"})
+
         @app.websocket("/ws")
         async def ws_ep(websocket: WebSocket, token: str = ""):
             tok = token.strip()
             if not _valid(tok):
+                # Complete the handshake so the browser receives the login code.
+                await websocket.accept()
                 await websocket.close(code=4001)
                 return
             await websocket.accept()
             self._clients.add(websocket)
-            for entry in self._history[-50:]:
-                try:
-                    await websocket.send_json(entry)
-                except Exception:
-                    break
             try:
+                if self._last_status:
+                    await websocket.send_json(self._last_status)
+                await websocket.send_json({"type": "chat_changed"})
+                if self.last_alert:
+                    await websocket.send_json(self.last_alert)
                 while True:
                     data = await websocket.receive_json()
-                    if data.get("type") == "command":
+                    if not _valid(tok):
+                        await websocket.close(code=4001)
+                        break
+                    if data.get("type") == "ping":
+                        await websocket.send_json({"type": "pong"})
+                    elif data.get("type") == "command":
                         enc = data.get("enc", "")
                         t   = self._decrypt(tok, enc) if enc else (data.get("text") or "").strip()
                         if t:

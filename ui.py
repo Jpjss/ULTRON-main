@@ -103,6 +103,8 @@ class UltronUI:
         self._app = QApplication.instance() or QApplication(sys.argv)
         self._app.setStyle("Fusion")
         self._win = MainWindow(face_path)
+        self.on_sentinel_alert = None
+        self._win.sentinel.notify = lambda msg: self.on_sentinel_alert and self.on_sentinel_alert(msg)
         self.root = _RootShim(self._app)
         if not self._win._island.isVisible():
             self._win.show()
