@@ -367,9 +367,9 @@ class UltronUI:
         except Exception:
             return {}
 
-    def start_camera_stream(self, index=0, backend=0, *, wait_for_frame=False):
+    def start_camera_stream(self, index=0, backend=0, *, wait_for_frame=False, owner=None):
         """Thread-safe: start live camera feed in the full HUD area."""
-        return self._win.start_camera_stream(index, backend, wait_for_frame=wait_for_frame)
+        return self._win.start_camera_stream(index, backend, wait_for_frame=wait_for_frame, owner=owner)
 
     def sentinel_active(self):
         return self._win.sentinel.session is not None
@@ -384,6 +384,9 @@ class UltronUI:
             result.cancel()
             print(f"[Sentinela] {exc!r}")
             return "Não consegui confirmar a mudança do modo sentinela."
+
+    def remote_camera_notice(self, stop, ready):
+        self._win._remote_camera_sig.emit(stop, ready)
 
     def current_camera_frame(self):
         return self._win.current_camera_frame()

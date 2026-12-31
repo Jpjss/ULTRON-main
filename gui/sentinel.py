@@ -91,7 +91,7 @@ class Sentinel:
 
     def check_activity(self, session):
         photos, errors = session.photos, session.errors
-        session.check()
+        session.check(self.host.current_camera_frame())
         if self.notify and session.active:
             detail = ("Rosto detectado. Foto salva no PC." if session.photos > photos else
                       "Falha na câmera ou na gravação." if session.errors > errors else

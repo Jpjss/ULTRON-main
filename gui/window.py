@@ -104,6 +104,7 @@ class MainWindow(QMainWindow):
     _reconfig_sig   = pyqtSignal()           # trigger setup overlay from any thread
     _camera_sig     = pyqtSignal(bytes)      # show camera frame preview (small overlay)
     _sentinel_sig = pyqtSignal(bool, object)
+    _remote_camera_sig = pyqtSignal(object, object)
     _cam_stream_sig = pyqtSignal(bool)       # True=start live stream, False=stop
     _cam_frame_sig  = pyqtSignal(bytes)      # live camera frame → HUD area
     _video_open_sig  = pyqtSignal(str, str, bool, str)  # video, title, muted, audio
@@ -452,8 +453,33 @@ class MainWindow(QMainWindow):
         from gui.sentinel import Sentinel
         self.sentinel = Sentinel(self)
         self._sentinel_sig.connect(self._toggle_sentinel)
+        self._remote_camera_sig.connect(self._remote_camera_notice)
+        self._remote_notice = None
         if self._island_enabled and self._ready:
             self._island.show()
+
+    def _remote_camera_notice(self, stop, ready):
+        if ready is None:
+            if self._remote_notice and self._remote_notice[0] is stop:
+                self._remote_notice[1].hide()
+                self._remote_notice[1].deleteLater()
+                self._remote_notice = None
+            return
+        if stop.is_set():
+            return
+        flags = Qt.WindowType
+        button = QPushButton("●  Webcam no celular   ·   Parar transmissão")
+        button.setWindowFlags(flags.Tool | flags.FramelessWindowHint | flags.WindowStaysOnTopHint)
+        button.setFont(hud_font(12))
+        button.setStyleSheet(f"background:{C.BG};color:{C.PRI};border:1px solid {C.PRI};padding:14px")
+        button.clicked.connect(stop.set)
+        button.adjustSize()
+        area = QApplication.primaryScreen().availableGeometry()
+        button.move(area.right()-button.width()-20, area.top()+20)
+        self._remote_notice = (stop, button)
+        button.show()
+        button.raise_()
+        ready.set()
 
     def _toggle_sentinel(self, enabled, result):
         if result.set_running_or_notify_cancel():
@@ -479,7 +505,7 @@ class MainWindow(QMainWindow):
         if start:
             if self._cam_stop.is_set():
                 return
-            if not self.isVisible() or self.isMinimized():
+            if not self.sentinel.session and (not self.isVisible() or self.isMinimized()):
                 self._island.restore(conversations=False)
             self._hud_cam_stack.setCurrentIndex(1)
         else:
@@ -498,9 +524,11 @@ class MainWindow(QMainWindow):
                               Qt.TransformationMode.SmoothTransformation)
                 )
 
-    def start_camera_stream(self, index=0, backend=0, *, wait_for_frame=False):
+    def start_camera_stream(self, index=0, backend=0, *, wait_for_frame=False, owner=None):
+        if owner is not None and owner.is_set():
+            return False
         self._cam_stop.set()
-        stop = self._cam_stop = threading.Event()
+        stop = self._cam_stop = owner or threading.Event()
         ready = threading.Event()
         threading.Thread(target=self._cam_loop, args=(index, backend, stop, ready),
                          daemon=True, name="cam-stream").start()

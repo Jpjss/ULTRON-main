@@ -738,6 +738,9 @@ class DashboardServer:
         self.voice_token = None
         self.pc_control = None
         self.last_alert = None
+        from dashboard.sentinel_push import Push
+        self.push = Push()
+        self.camera_ui = None
         self._uploads_dir                 = UPLOADS_DIR
         # Set by serve() when the port could not be taken, so the UI can say
         # why the QR code leads nowhere instead of showing it regardless.
@@ -914,6 +917,9 @@ class DashboardServer:
             """The client address a throttle counts against."""
             return (getattr(getattr(req, "client", None), "host", "") or "unknown")
 
+        from dashboard.sentinel_api import install
+        install(app, self, _auth, STATIC_DIR)
+
         @app.get("/manifest.webmanifest")
         async def manifest():
             return FileResponse(STATIC_DIR / "manifest.webmanifest", media_type="application/manifest+json")
@@ -1065,6 +1071,7 @@ class DashboardServer:
             count = len(self._device_sessions)
             live  = len(self._tokens) - (1 if mine in self._tokens else 0)
             self._device_sessions.clear()
+            await asyncio.to_thread(self.push.clear)
             keep = self._tokens.get(mine)
             self._tokens.clear()
             self._token_keys = {k: v for k, v in self._token_keys.items() if k == mine}

@@ -16,10 +16,14 @@ def command(text):
     return None if not match else match[1].startswith("a")
 
 
-def portrait():
+def portrait(live=None):
     import cv2
     from actions.screen_processor import camera_options
     detector = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    if live:
+        import numpy as np
+        frame = cv2.imdecode(np.frombuffer(live, np.uint8), cv2.IMREAD_GRAYSCALE)
+        return live if len(detector.detectMultiScale(frame, 1.15, 5, minSize=(55, 55))) else None
     for index, backend in camera_options():
         cap = cv2.VideoCapture(index, backend)
         try:
@@ -52,19 +56,30 @@ class Session:
         self.active = True
         self.attempts = self.photos = self.errors = 0
 
-    def check(self):
+    def check(self, live=None):
+        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
         try:
-            data = portrait()
+            data = portrait(live) if live else portrait()
             with self.lock:
-                if data and self.active:
+                if self.active:
                     DIRECTORY.mkdir(parents=True, exist_ok=True)
-                    path = DIRECTORY / datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f.jpg")
-                    path.write_bytes(data)
-                    self.photos += 1
+                    if data:
+                        temp = DIRECTORY / (stamp + ".tmp")
+                        temp.write_bytes(data)
+                        temp.replace(DIRECTORY / (stamp + ".jpg"))
+                        self.photos += 1
+                    else:
+                        (DIRECTORY / (stamp + ".activity")).touch()
         except Exception as exc:
             print(f"[Sentinela] {type(exc).__name__}: {exc}")
             with self.lock:
                 self.errors += 1
+                if self.active:
+                    try:
+                        DIRECTORY.mkdir(parents=True, exist_ok=True)
+                        (DIRECTORY / (stamp + ".error")).touch()
+                    except OSError:
+                        print("[Sentinela] Histórico indisponível")
 
     def finish(self):
         with self.lock:

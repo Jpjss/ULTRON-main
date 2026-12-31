@@ -156,6 +156,16 @@
     #pc form {float:right}
     #alert {background:#401724;color:#ffe1e6;text-align:left;border:0;padding:10px;font-size:13px}
     @media(max-height:500px){#brain{width:40px;height:40px}}
+    #sentinel {margin:auto;width:min(94vw,480px);max-height:90dvh;background:#101321;color:#edf1ff;border:1px solid #41445a;border-radius:20px;padding:18px;overflow:auto}
+    #sentinel::backdrop {background:#000c}
+    #sentinel button,#pc .guard-panel {border:1px solid #4e526a;background:#202538;color:#fff;padding:12px;border-radius:12px;font-size:14px}
+    #sentinel section {display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:14px}
+    #sentinel button.live {background:#8d1533}
+    #sentinel img {width:100%;border-radius:12px;margin:8px 0}
+    #sentinel p {font-size:13px;color:#bac5df;line-height:1.5;margin:8px 0}
+    #sentinel article {padding:14px 0;border-top:1px solid #31364b}
+    #sentinel time {font:600 14px system-ui}
+    #sentinel h4 {margin:18px 0 10px}
   </style>
 </head>
 <body>
@@ -180,9 +190,21 @@
     <button onclick="control('volume_down')">− 5%</button>
     <button onclick="control('volume_up')">+ 5%</button>
     <p><button id="guard" disabled>Sentinela</button></p>
+    <button class="guard-panel" onclick="openSentinel()">Câmera e ocorrências</button>
     <button id="handoff" onclick="doMic();pcDialog.close()">Conversar pelo celular</button>
     <p id="pcResult" aria-live="polite"></p>
     <button onclick="restartPanel(true)">Reabrir sessão</button>
+  </dialog>
+  <dialog id="sentinel">
+    <section><h3>Sentinela</h3><button onclick="this.closest('dialog').close()">Fechar</button></section>
+    <section><button id="watch">Ver ao vivo</button><button id="push" disabled>Ativar alertas</button></section>
+    <p id="pushInfo" aria-live="polite"></p>
+    <button hidden id="pushTest">Testar alerta em 12 segundos</button>
+    <p id="liveInfo" aria-live="polite"></p>
+    <img hidden id="camera" alt="Webcam do computador ao vivo">
+    <section><h4>Ocorrências · hora do PC</h4><button id="refreshEvents">Atualizar</button></section>
+    <div id="incidents"></div>
+    <button hidden id="older">Ver anteriores</button>
   </dialog>
   <main id="feed"></main>
   <footer>
@@ -194,12 +216,14 @@
     <button class="btn btn-send" onclick="doSend()">ENVIAR</button>
   </footer>
 
+  <script src="/sentinel.js" defer></script>
   <script>
     // ── Auth — bearer token ───────────────────────────────────────────────────
     const _authToken  = sessionStorage.getItem('jarvis_token');
     const _sessionKey = sessionStorage.getItem('jarvis_key');
 
     if (!_authToken) {
+      if (location.hash === '#sentinela') sessionStorage.setItem('openSentinel','1');
       location.replace('/login');
     }
 
@@ -521,6 +545,7 @@
       const m = JSON.parse(e.data);
       if (m.type === 'pong') sessionStorage.removeItem('ultronReloadAt');
       if (m.type === 'sentinel' && sessionStorage.getItem('seenAlert') !== m.ts) {
+        window.dispatchEvent(new Event('sentinel-update'));
         banner.dataset.ts = m.ts;
         banner.textContent = 'Sentinela · '+new Date(m.ts).toLocaleString('pt-BR')+' · '+m.text+'  ×';
         banner.hidden = false;

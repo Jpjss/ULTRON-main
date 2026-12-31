@@ -2866,6 +2866,7 @@ class UltronLive:
         def publish():
             event = {"type": "sentinel", "text": message, "ts": datetime.now().isoformat()}
             self._dashboard.last_alert = event
+            self._keep_task(asyncio.create_task(asyncio.to_thread(self._dashboard.push.notify)))
             self._keep_task(asyncio.create_task(self._dashboard.broadcast(event)))
         self._loop.call_soon_threadsafe(publish)
 
@@ -3178,6 +3179,7 @@ class UltronLive:
             self._dashboard.set_connect_callback(self._on_phone_connected)
             self._dashboard.set_wake_callback(lambda: self.wake(reason="celular"))
             self._dashboard.pc_control = self._pc_control
+            self._dashboard.camera_ui = self.ui
             self.ui.on_sentinel_alert = self._sentinel_alert
             self._keep_task(asyncio.create_task(self._dashboard.serve()))
             # Runs for the whole lifetime, not just inside an active session
